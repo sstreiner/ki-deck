@@ -381,8 +381,8 @@ Which tools each gate covers is Kiro's choice, not ours: the hook matchers `shel
 
 | Gate | Tools it covers | Not covered (Kiro decides by its own rules) |
 |---|---|---|
-| `shell` | `execute_bash`, `execute_pwsh`, `control_bash_process` (and the pwsh variant), `get_process_output` | `list_processes` |
-| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`; in the IDE also `create_artifact`, `create_task`, the memory tools, the browser tools, `code` | `smart_relocate`, `semantic_rename` (they still pass Kiro's `fs_write` permission check) |
+| `shell` | `execute_bash`, `execute_pwsh`, `control_bash_process` (and the pwsh variant), `get_process_output`; since Kiro IDE 1.6.8 also `list_processes` | |
+| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`; in the IDE also `edit_code` (Kiro IDE 1.6.8), `create_artifact`, `create_task`, the memory tools, the browser tools, `code` | `smart_relocate`, `semantic_rename` (they still pass Kiro's `fs_write` permission check) |
 | `@mcp` | Every MCP tool, named `mcp_<server>_<tool>` in hook events | |
 
 `src/bridge/tools.ts` holds this table for the UNGATED alert and the display category.
@@ -428,7 +428,7 @@ The risk: if the gate hook is not loaded, those commands run with no prompt at a
 - Kiro always asks before the agent writes to `~/.kiro/hooks` or `.kiro/hooks`, so the agent cannot quietly remove the gate.
 - Prefer workspace scope over user scope.
 
-Where gates and lockdown do not apply: Kiro does not run hooks in untrusted workspaces or in IDE windows with no folder open ([#11788](https://github.com/kirodotdev/Kiro/issues/11788)). In an untrusted workspace Kiro asks before every shell command and MCP call anyway, but writes to ordinary files follow your rules. The deck marks such sessions "no hooks" when it can tell (an IDE window that registered through the companion extension but sends no events).
+Where gates and lockdown do not apply: Kiro does not run hooks in untrusted workspaces or in IDE windows with no folder open ([#11788](https://github.com/kirodotdev/Kiro/issues/11788)). In an untrusted workspace Kiro asks before every shell command and MCP call anyway, but writes to ordinary files follow your rules. Since Kiro IDE 1.6.8 a window also keeps its hooks off when its folder was trusted after the window opened (the trust dialog on a first open), until the window reloads; companion 0.7.0 offers that reload. A chat the bridge sees only through Kiro's own prompts is logged once, and `ki-deck doctor` names its folder (`noHooks` in `/v1/health`).
 
 ### 5.5 Model and effort per session
 
@@ -683,7 +683,7 @@ A small Kiro extension (`extension/`, built from `src/companion/`, installed by 
 
 **Packaging and install.** `npm run companion` packs `extension/` into a `.vsix` (a zip, no packaging tool needed; see `scripts/build-companion.mjs`). The installer builds it, installs it with `kiro --install-extension <vsix> --force` (or `Kiro.app`'s own launcher when the `kiro` command is missing), and `doctor` reports whether it is installed and has observed Kiro; `uninstall` removes it. A running window keeps the old copy until it is reloaded. Covers IDE sessions only; kiro-cli keeps the gate and the "answer in Kiro" fallback.
 
-**Security.** The hub token grants full control of that window's agent, so it never leaves the extension or the user's machine. The extension declares no file or terminal capability to Kiro, runs no code from the deck (only an allow-list of command IDs and one permission answer per ask), and stays off in untrusted workspaces. It only does what Kiro already lets a local extension do.
+**Security.** The hub token grants full control of that window's agent, so it never leaves the extension or the user's machine. The extension declares no file or terminal capability to Kiro, runs no code from the deck (only an allow-list of command IDs and one permission answer per ask), and in an untrusted workspace does nothing but wait for trust (0.7.0; before, it did not load there at all). It only does what Kiro already lets a local extension do.
 
 **Updates (0.3.0).** Kiro keeps the companion each window loaded until that window reloads, so after an update an old window still runs the old copy. Seen live: three windows opened in the morning kept running 0.1.0, which only observes, so their Fetch URL and Write File prompts never reached the deck. From 0.3.0 the companion traces its version when it starts, checks every minute for a newer installed copy, and offers "Reload Window" when it finds one. `ki-deck doctor` lists every open window whose companion is older than the installed one. Windows that still run 0.1.0 or 0.2.0 need one manual reload (Command Palette, "Developer: Reload Window"). From 0.4.0, `doctor` also counts the windows linked to the bridge (`companions` in `/v1/health`).
 

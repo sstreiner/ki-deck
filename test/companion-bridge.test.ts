@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -69,6 +70,39 @@ const shellAsk = (toolCallId: string): PermissionAsk => ({
   paths: [],
   options: OPTIONS,
 });
+
+function health(): Promise<{ noHooks?: string[] }> {
+  return new Promise((resolve, reject) => {
+    request({ socketPath: paths.socket, path: "/v1/health" }, (res) => {
+      let body = "";
+      res.on("data", (d) => (body += d));
+      res.on("end", () => resolve(JSON.parse(body)));
+    })
+      .on("error", reject)
+      .end();
+  });
+}
+
+/** One observed hook event, as kd-hook posts it from an IDE chat. Resolves the status code. */
+function postHook(event: object): Promise<number | undefined> {
+  const body = JSON.stringify(event);
+  return new Promise((resolve, reject) => {
+    request(
+      {
+        socketPath: paths.socket,
+        path: "/v1/hook",
+        method: "POST",
+        headers: { "content-type": "application/json", "x-kd-mode": "observe", "x-kd-surface": "ide", "x-kd-bundle": "dev.kiro.desktop" },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      },
+    )
+      .on("error", reject)
+      .end(body);
+  });
+}
 
 async function waitFor<T>(probe: () => T | undefined, ms = 3000): Promise<T> {
   const end = Date.now() + ms;
@@ -160,6 +194,21 @@ describe("companion asks through the bridge", () => {
     expect(bridge.decide(approval.id, "allow", { by: "mobile" })).toBe(true);
     expect(await pending).toEqual({ kind: "allow" });
     await waitFor(() => (bridge.registry.get("sess_nohooks") ? undefined : true));
+  });
+
+  it("reports workspaces whose chats send no hook events until one arrives", async () => {
+    const ask = { ...writeAsk("toolu_write_5"), sessionId: "sess_garden", workspaceRoot: "/Users/me/garden", resource: "/Users/me/garden/a.ts", paths: ["/Users/me/garden/a.ts"] };
+    const pending = link.ask(ask);
+    const approval = await waitFor(() => bridge.targetApproval());
+    expect((await health()).noHooks).toContain("garden");
+    bridge.decide(approval.id, "allow", { by: "mobile" });
+    await pending;
+    await waitFor(() => (bridge.registry.get("sess_garden") ? undefined : true));
+    expect((await health()).noHooks).toContain("garden"); // still reported after the prompt left the deck
+
+    expect(await postHook({ hook_event_name: "UserPromptSubmit", session_id: "sess_garden", cwd: "/Users/me/garden" })).toBe(204);
+    expect((await health()).noHooks).not.toContain("garden");
+    bridge.registry.removeWhere((s) => s.id === "sess_garden", "dismissed");
   });
 
   it("denies a native ask under lockdown without queuing it", async () => {

@@ -83,6 +83,10 @@ const TICK_MS = 1000;
 const TURN_END_USAGE_DELAY_MS = 3000;
 /** An unavailable/old companion is retried slowly; pressing the Session key retries at once. */
 const IDE_PROBE_RETRY_MS = 30_000;
+/** A chat seen only through Kiro's prompts is reported in /v1/health this long after its last one. */
+const NO_HOOKS_REPORT_MS = 12 * 3_600_000;
+/** At most this many such chats are remembered (the oldest is dropped). */
+const NO_HOOKS_MAX = 50;
 
 export const LOCKDOWN_REASON =
   "Blocked by Stream Deck lockdown. Stop, tell the user, and do not retry until they lift it.";
@@ -135,6 +139,12 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private lockdownCached = false;
   private gatedCached = new Set<GateCategory>();
   private readonly mayNeedYouNotified = new Set<string>();
+  /**
+   * IDE chats that reach the deck only through Kiro's own prompts: their window runs no hooks
+   * (Kiro IDE 1.6.8 keeps them off in a window opened before its folder was trusted). Session ID
+   * to workspace and the time of the last prompt, for the log and `doctor`.
+   */
+  private readonly noHooks = new Map<string, { workspace: string; at: number }>();
   private selectedSettingsSession?: string;
   private ideRefresh?: Promise<void>;
   private readonly ideProbes = new Set<string>();
@@ -485,6 +495,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   // ---- Hook handling -------------------------------------------------------------------
 
   private onHook(request: HookRequest): Reply | Promise<Reply> {
+    const sessionId = request.event.session_id;
+    if (typeof sessionId === "string" && this.noHooks.delete(sessionId)) {
+      this.log.info(`session ${sessionId} sends hook events again`);
+    }
     if (request.mode === "gate") return this.onGate(request);
     this.observe(request.event, request.meta);
     return { status: 204 };
@@ -637,6 +651,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     // Kiro's hub uses the same session IDs as the hooks. A session the hooks never reported
     // still gets a Session key and an Inbox entry while its prompt waits.
     const session = this.registry.touch(ask.sessionId, COMPANION_ORIGIN, ask.workspaceRoot ?? "", now);
+    if (session.promptOnly) this.noteNoHooks(session, now);
     const { decision } = this.approvals.request(
       {
         sessionId: ask.sessionId,
@@ -655,6 +670,29 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       },
     );
     return companionReply(await decision);
+  }
+
+  /**
+   * A chat whose prompt reached the deck though its hooks never reported it. Its Session key
+   * appears with each prompt and leaves with it, so say once why, and keep it for `doctor`.
+   */
+  private noteNoHooks(s: Session, now: number): void {
+    const known = this.noHooks.has(s.id);
+    this.noHooks.delete(s.id); // re-inserted last: the Map keeps the oldest first
+    this.noHooks.set(s.id, { workspace: s.workspace, at: now });
+    if (this.noHooks.size > NO_HOOKS_MAX) this.noHooks.delete(this.noHooks.keys().next().value!);
+    if (known) return;
+    this.log.warn(
+      `session ${s.id} (${s.workspace || "no workspace"}) reaches the deck only through Kiro's approval prompts: ` +
+        "its Kiro window runs no hooks. Kiro keeps them off in a window opened before its folder was trusted; reload that window.",
+    );
+  }
+
+  /** Workspaces with a chat seen only through Kiro's prompts lately (see `noteNoHooks`). */
+  private noHooksWorkspaces(): string[] {
+    const since = this.now() - NO_HOOKS_REPORT_MS;
+    const names = [...this.noHooks.values()].filter((e) => e.at >= since).map((e) => e.workspace || "unknown folder");
+    return [...new Set(names)];
   }
 
   /**
@@ -1082,6 +1120,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       // `host`, not `pid`: the CLI reads the bridge's own "pid" from this document.
       companions: this.companions.list().map((c) => ({ host: c.pid, version: c.version })),
       push: this.pusher.status(),
+      // Workspaces whose chats reach the deck only through Kiro's prompts (their window runs no hooks).
+      noHooks: this.noHooksWorkspaces(),
     };
   }
 

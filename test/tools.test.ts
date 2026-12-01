@@ -7,13 +7,15 @@ describe("gateCategory (which tools Kiro's gate hooks run for)", () => {
     ["execute_bash", "shell"],
     ["control_bash_process", "shell"],
     ["get_process_output", "shell"],
+    ["list_processes", "shell"], // tagged `shell` since Kiro IDE 1.6.8 (checked live)
     ["fs_write", "write"],
     ["str_replace", "write"],
     ["delete_file", "write"],
+    ["edit_code", "write"], // new in Kiro IDE 1.6.8, tagged `write`
     ["create_artifact", "write"],
     ["mcp_postgres_query", "mcp"],
-    ["list_processes", undefined], // checked live: Kiro runs no gate hook for these
-    ["smart_relocate", undefined],
+    ["smart_relocate", undefined], // checked live: Kiro runs no gate hook for these
+    ["semantic_rename", undefined],
     ["semantic_rename", undefined],
     ["read_file", undefined],
     ["web_fetch", undefined],
