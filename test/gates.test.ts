@@ -163,7 +163,7 @@ describe("UNGATED", () => {
     await waiting;
     await post(asked);
 
-    const uncovered = call("u2", "list_processes", {}); // Kiro's shell gate does not run for it
+    const uncovered = call("u2", "smart_relocate", {}); // no gate hook runs for it (no tag)
     await pre(uncovered);
     await post(uncovered);
 

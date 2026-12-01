@@ -9,6 +9,10 @@
 // It also reports how full each chat's context window is (context.ts), and holds a command
 // stream from the bridge open, so pressing a Session key shows that chat (or the integrated
 // terminal kiro-cli runs in) in this window.
+//
+// In an untrusted folder it does nothing but wait for trust (`untrustedWorkspaces: limited`).
+// Kiro decides once, when a window's agent starts, whether that window runs hooks, so a folder
+// trusted after its window opened runs none until the window reloads; the companion offers it.
 
 import { execFile } from "node:child_process";
 import { appendFile, mkdir, readdir } from "node:fs/promises";
@@ -22,8 +26,10 @@ import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
 import { newerInstalled } from "./update";
 
 /** Must equal extension/package.json "version" (a test checks). Traced at start for `doctor`. */
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 const EXTENSION_ID = "sstreiner.ki-deck-companion";
+/** Kiro's agent extension, which starts each window's agent (and decides then whether hooks run). */
+const KIRO_AGENT_ID = "kiro.kiroAgent";
 const BASE = process.env.KI_DECK_HOME || join(homedir(), ".ki-deck");
 const TRACE = join(BASE, "run", `companion-${process.pid}.jsonl`);
 const RETRY_MS = 5000;
@@ -70,7 +76,24 @@ export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("ki-deck");
   context.subscriptions.push(output, { dispose: () => stop() });
   log(`companion ${VERSION} started (pid ${process.pid}); trace: ${TRACE}`);
-  void trace({ event: "started", version: VERSION, pid: process.pid });
+  void trace({ event: "started", version: VERSION, pid: process.pid, trusted: vscode.workspace.isTrusted });
+  if (vscode.workspace.isTrusted) return start(context);
+
+  // Kiro runs no hooks in an untrusted folder, and the companion stays out of it too.
+  log("this folder is not trusted: waiting until it is (Kiro runs no hooks here)");
+  let granted = false;
+  context.subscriptions.push(
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      if (granted || stopped) return;
+      granted = true;
+      start(context);
+      void offerTrustReload();
+    }),
+  );
+}
+
+/** Everything the companion does in a trusted window. */
+function start(context: vscode.ExtensionContext): void {
   void connect();
   openCommands();
   // The bridge routes Session keys by workspace folder, so it needs the current ones.
@@ -206,6 +229,23 @@ async function offerReload(extensionsDir: string): Promise<void> {
   log(`companion ${newer} is installed; this window still runs ${VERSION}`);
   const choice = await vscode.window.showInformationMessage(
     `ki-deck ${newer} is installed. Reload this window so the Stream Deck gets its approval prompts, context use and focus.`,
+    "Reload Window",
+  );
+  if (choice === "Reload Window") await vscode.commands.executeCommand("workbench.action.reloadWindow");
+}
+
+/**
+ * The folder was trusted while this window was open. Kiro's agent reads the trust once, when it
+ * starts the window's agent (Kiro IDE 1.6.8: `hooks.v2.executionDisabledUntrustedWorkspace` in its
+ * log), so if it already runs, the window runs no hooks until it reloads. Its chats then reach the
+ * deck only while Kiro asks for approval, and their Session keys come and go with each prompt.
+ */
+async function offerTrustReload(): Promise<void> {
+  if (!vscode.extensions.getExtension(KIRO_AGENT_ID)?.isActive) return; // it will start trusted
+  log("the folder was trusted after Kiro started this window: Kiro runs no hooks here until the window reloads");
+  await trace({ event: "trusted-late" });
+  const choice = await vscode.window.showWarningMessage(
+    "Kiro started this window before the folder was trusted, so it runs no hooks here. The Stream Deck sees its chats only while Kiro asks for approval. Reload the window to turn the hooks on.",
     "Reload Window",
   );
   if (choice === "Reload Window") await vscode.commands.executeCommand("workbench.action.reloadWindow");

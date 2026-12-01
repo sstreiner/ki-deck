@@ -2,7 +2,7 @@
   "name": "ki-deck-companion",
   "displayName": "ki-deck",
   "description": "Lets ki-deck observe and control supported settings of Kiro IDE sessions from a Stream Deck.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "sstreiner",
   "author": "sstreiner",
   "private": true,
@@ -19,8 +19,8 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": false,
-      "description": "Kiro runs no hooks in untrusted workspaces, so the companion stays off there too."
+      "supported": "limited",
+      "description": "In an untrusted folder the companion only waits for trust. Kiro runs no hooks there, and keeps them off in a window trusted after it opened, so the companion then offers a reload."
     },
     "virtualWorkspaces": false
   },

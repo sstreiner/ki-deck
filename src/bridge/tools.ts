@@ -13,7 +13,9 @@ export const GATE_CATEGORIES: readonly GateCategory[] = ["shell", "write", "mcp"
  * Tools that Kiro's own hook matchers `shell` and `write` cover, so their gate hook runs.
  * Read from the tool tags in Kiro IDE 1.4.121 (kiro.kiro-agent 1.1.787) and kiro-cli 3.0.0,
  * and checked live in the IDE: control_bash_process and get_process_output ran the shell gate,
- * delete_file the write gate; list_processes, smart_relocate and semantic_rename ran none.
+ * delete_file the write gate; smart_relocate and semantic_rename ran none.
+ * Kiro IDE 1.6.8 (kiro.kiro-agent 1.1.1269) tagged list_processes `shell` (checked live: it runs
+ * the shell gate now) and added edit_code with the `write` tag (read from the tags only).
  * MCP tools are named `mcp_<server>_<tool>` and all carry the `@mcp` tag.
  */
 const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
@@ -22,10 +24,12 @@ const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
   control_bash_process: "shell",
   control_pwsh_process: "shell",
   get_process_output: "shell",
+  list_processes: "shell",
   fs_write: "write",
   fs_append: "write",
   str_replace: "write",
   delete_file: "write",
+  edit_code: "write",
   code: "write",
   create_artifact: "write",
   create_task: "write",

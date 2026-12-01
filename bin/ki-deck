@@ -353,6 +353,12 @@ cmd_doctor() {
         warn "no Kiro window linked to the bridge: windows need companion 0.4.0 or later (reload them)"
       fi
     fi
+    # Chats the deck saw only through Kiro's prompts: their window runs no hooks (`noHooks` in
+    # /v1/health; older bridges do not report it).
+    nohooks=$(printf '%s' "${health:-}" | sed -n -E 's/.*"noHooks":\[([^]]*)\].*/\1/p' | sed 's/","/, /g; s/"//g')
+    if [ -n "$nohooks" ]; then
+      warn "Kiro runs no hooks for chats in: $nohooks. The deck shows them only while Kiro asks for approval. Kiro keeps hooks off in a window opened before its folder was trusted: reload that window (Command Palette -> Developer: Reload Window)"
+    fi
   else
     warn "companion extension not installed (optional; lets the deck answer Kiro's own IDE prompts). Install: scripts/install.sh"
   fi
