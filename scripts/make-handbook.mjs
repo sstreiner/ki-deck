@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import typescript from "@rollup/plugin-typescript";
 import { rollup } from "rollup";
+import { folderKeySvg } from "../profiles/folder-key.mjs";
 import { DEVICES, PROFILES } from "../profiles/layouts.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -69,7 +70,7 @@ function panelAt(x, y, markup, w, h, dw) {
 function cellMarkup(gallery, cell) {
   if (!cell) return gallery.emptyKeyImage();
   if (cell.back) return gallery.backKeyImage();
-  if (cell.folder) return gallery.folderKeyImage(cell.title);
+  if (cell.folder) return folderKeySvg(cell.title); // the image the profiles carry
   return gallery.cellImage(cell) ?? gallery.emptyKeyImage();
 }
 

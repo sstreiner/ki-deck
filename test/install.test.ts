@@ -300,6 +300,72 @@ describe("install", () => {
     expect(f.output()).toContain("Stream Deck restarted; plugin running (bridge PID 200)");
   });
 
+  /** A copy of the plugin in Stream Deck's folder, as a .streamDeckPlugin or the .pkg leaves it. */
+  function installedCopy(f: ReturnType<typeof fixture>, uuid = "net.streiner.ki-deck") {
+    const dir = join(f.platform.pluginsDir, "net.streiner.ki-deck.sdPlugin");
+    write(join(dir, "manifest.json"), JSON.stringify({ UUID: uuid, Version: "0.12.0.0" }));
+    write(join(dir, "logs", "net.streiner.ki-deck.0.log"), "old log\n");
+    return dir;
+  }
+
+  it("moves a copy from a package aside, with Stream Deck quit, and links the checkout", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm"] });
+    const copy = installedCopy(f);
+    let running = true;
+    let pid = 100;
+    const seen: string[] = [];
+    f.platform.streamDeckRunning = () => running;
+    f.platform.quitStreamDeck = async () => {
+      seen.push(`quit, copy ${existsSync(copy) ? "still there" : "gone"}`);
+      running = false;
+    };
+    f.platform.openStreamDeck = async () => {
+      seen.push("open");
+      running = true;
+      pid = 200;
+    };
+    f.deps.bridgePid = async () => (running ? pid : undefined);
+    expect(await install(["--yes"], f.deps)).toBe(0);
+
+    expect(seen).toEqual(["quit, copy still there", "open"]); // one restart, the folder moved while quit
+    expect(existsSync(copy)).toBe(false);
+    const backup = join(f.base, "backups", "net.streiner.ki-deck.sdPlugin.20261112-093005");
+    expect(readFileSync(join(backup, "logs", "net.streiner.ki-deck.0.log"), "utf8")).toBe("old log\n");
+    const commands = f.ran.map((r) => [r.cmd, ...r.args].join(" "));
+    expect(commands).toContain(`npm exec --no -- streamdeck link ${join(f.src, "net.streiner.ki-deck.sdPlugin")}`);
+    expect(commands.some((c) => c.includes("streamdeck restart"))).toBe(false); // Stream Deck starts with the link in place
+    expect(f.output()).toContain("replaces the installed copy (0.12.0) from a plugin file or the installer package");
+    expect(f.output()).toContain(`moved it to ${backup}`);
+    expect(f.output()).toContain("Stream Deck restarted; plugin running (bridge PID 200)");
+  });
+
+  it("keeps the copy when asked not to move it, and links nothing", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm"] });
+    const copy = installedCopy(f);
+    f.deps.interactive = true;
+    f.deps.ask = async (question) => (question.startsWith("Continue?") ? "y" : "n");
+    expect(await install([], f.deps)).toBe(0);
+    expect(existsSync(join(copy, "manifest.json"))).toBe(true);
+    expect(f.ran.some((r) => r.args.includes("link"))).toBe(false);
+    expect(f.output()).toContain("kept the installed copy; this checkout's plugin is not linked");
+  });
+
+  it("leaves a folder alone that is not ki-deck's, and stops", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm"] });
+    const copy = installedCopy(f, "com.example.other");
+    expect(await install(["--yes"], f.deps)).toBe(1);
+    expect(existsSync(join(copy, "manifest.json"))).toBe(true);
+    expect(f.errors.join("\n")).toContain("is not a ki-deck plugin (its manifest says com.example.other)");
+  });
+
+  it("only says what it would move in a dry run", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm"] });
+    const copy = installedCopy(f);
+    expect(await install(["--yes", "--dry-run"], f.deps)).toBe(0);
+    expect(existsSync(join(copy, "manifest.json"))).toBe(true);
+    expect(f.output()).toContain("would move the installed plugin (0.12.0) to");
+  });
+
   it("needs Node 24 to build the plugin, but not for --skip-plugin", async () => {
     const f = fixture({ repo: true, tools: ["kiro", "npm"] });
     f.deps.nodeVersion = "22.12.0";

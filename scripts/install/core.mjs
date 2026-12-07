@@ -8,7 +8,7 @@
 //
 // What differs per OS comes in as a Platform (macos.mjs); MULTIOS.md has the Windows plan.
 
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { basename, delimiter, dirname, join, relative } from "node:path";
 
@@ -213,6 +213,16 @@ function replaceableLink(link) {
   }
 }
 
+/** The version in a plugin folder's manifest ("0.12.0"), "" when unreadable. @param {string} dir */
+function pluginVersion(dir) {
+  try {
+    const version = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).Version;
+    return typeof version === "string" ? version.replace(/\.0$/, "") : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Both paths name the same file (after symlinks), or the same path when one does not exist. @param {string} a @param {string} b */
 function samePath(a, b) {
   const real = (/** @type {string} */ p) => {
@@ -410,10 +420,16 @@ class Installer {
     else this.say("  gated categories: unchanged (none on a fresh install, so Kiro prompts exactly as before)");
     this.say(`  ${this.hookFile}`);
     this.say("    global Kiro hooks: every new Kiro IDE and CLI session on this Mac reports to Stream Deck");
+    const installedPlugin = join(p.pluginsDir, `${PLUGIN_UUID}.sdPlugin`);
     if (this.packaged) {
       this.say("  Stream Deck plugin: installed from the package (Stream Deck manages it)");
     } else if (pluginReady) {
       this.say(`  build and link the Stream Deck plugin ${PLUGIN_UUID}`);
+      if (linkTarget(installedPlugin) === null) {
+        const version = pluginVersion(installedPlugin);
+        this.say(`    replaces the installed copy${version ? ` (${version})` : ""} from a plugin file or the installer package;`);
+        this.say(`    it is moved to ${join(this.base, "backups")}, and Stream Deck quits while the link goes in`);
+      }
       this.say("    Stream Deck restarts once if that is the only way to load a new plugin build");
     } else {
       this.say("  Stream Deck plugin: skipped (not built yet, or --skip-plugin)");
@@ -458,11 +474,20 @@ class Installer {
       await this.inRepo("npm", ["ci"]);
       await this.inRepo("npm", ["run", "build"]);
       if (o.dev) await this.inRepo("npm", ["exec", "--no", "--", "streamdeck", "dev"]);
-      if (linkTarget(join(p.pluginsDir, `${PLUGIN_UUID}.sdPlugin`))) this.say("  plugin already linked");
-      else await this.inRepo("npm", ["exec", "--no", "--", "streamdeck", "link", this.pluginDir]);
-      if (o.dry) this.say("  would start the plugin (restarting Stream Deck if needed)");
-      else await this.loadPlugin();
-      this.say("  its actions appear under 'ki-deck' in the Stream Deck app");
+      const current = linkTarget(installedPlugin);
+      // A copy from a .streamDeckPlugin or the .pkg: `streamdeck link` refuses to replace it.
+      const setAside = current === null ? await this.setAsideCopy(installedPlugin) : { kept: false, reopen: false, before: undefined };
+      if (setAside.kept) {
+        this.say("  kept the installed copy; this checkout's plugin is not linked");
+      } else {
+        if (current && !samePath(current, this.pluginDir)) this.warn(`the plugin is linked to another checkout (${current}); Stream Deck keeps loading that one`);
+        else if (current) this.say("  plugin already linked");
+        else await this.inRepo("npm", ["exec", "--no", "--", "streamdeck", "link", this.pluginDir]);
+        if (o.dry) this.say("  would start the plugin (restarting Stream Deck if needed)");
+        else if (setAside.reopen) await this.startStreamDeck(setAside.before);
+        else await this.loadPlugin();
+        this.say("  its actions appear under 'ki-deck' in the Stream Deck app");
+      }
     } else {
       this.say("  skipped");
     }
@@ -594,10 +619,9 @@ class Installer {
       this.say("  Stream Deck is not running: open it to load the plugin");
       return;
     }
-    const sock = join(this.base, "run", "bridge.sock");
-    const before = await this.pidOf(sock);
+    const before = await this.pidOf(this.socket());
     await this.d.run("npm", ["exec", "--no", "--", "streamdeck", "restart", PLUGIN_UUID], { cwd: this.d.root, timeoutMs: 60_000 });
-    let pid = await this.waitNewBridge(sock, 5, before);
+    const pid = await this.waitNewBridge(this.socket(), 5, before);
     if (pid !== undefined) {
       this.say(`  plugin running (bridge PID ${pid})`);
       return;
@@ -606,12 +630,69 @@ class Installer {
       this.say("  quit and reopen Stream Deck to load the plugin");
       return;
     }
+    await this.quitStreamDeck();
+    await this.startStreamDeck(before);
+  }
+
+  socket() {
+    return join(this.base, "run", "bridge.sock");
+  }
+
+  /** Quits Stream Deck and waits for it to be gone. Fails when it does not quit. */
+  async quitStreamDeck() {
+    const { p } = this;
     await p.quitStreamDeck();
     for (let i = 0; i < 15 && p.streamDeckRunning(); i++) await this.sleep(1000);
-    await p.openStreamDeck();
-    pid = await this.waitNewBridge(sock, 30, before);
+    if (p.streamDeckRunning()) throw new Fail("Stream Deck did not quit; quit it yourself and run the installer again");
+  }
+
+  /** Opens Stream Deck and waits for a bridge other than `before`. @param {number | undefined} before */
+  async startStreamDeck(before) {
+    await this.p.openStreamDeck();
+    const pid = await this.waitNewBridge(this.socket(), 30, before);
     if (pid !== undefined) this.say(`  Stream Deck restarted; plugin running (bridge PID ${pid})`);
-    else this.warn(`the plugin did not start. See ${p.streamDeckLog}`);
+    else this.warn(`the plugin did not start. See ${this.p.streamDeckLog}`);
+  }
+
+  /**
+   * Moves a plugin folder that Stream Deck installed from a .streamDeckPlugin or the .pkg into
+   * the backups, so this checkout can be linked in its place (`streamdeck link` refuses to replace
+   * it). Stream Deck is quit first: it must not see its plugin go missing while it runs. The
+   * caller starts it again once the link is in place.
+   * @param {string} dir
+   * @returns {Promise<{ kept: boolean, reopen: boolean, before: number | undefined }>}
+   */
+  async setAsideCopy(dir) {
+    const { p, o } = this;
+    let uuid = "";
+    try {
+      uuid = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).UUID;
+    } catch {
+      // unreadable: not ours to move
+    }
+    if (uuid !== PLUGIN_UUID) throw new Fail(`${dir} is not a ki-deck plugin (its manifest says ${uuid || "nothing"}); move it away yourself and run the installer again`);
+    const version = pluginVersion(dir) || "unknown version";
+    const backup = join(this.base, "backups", `${PLUGIN_UUID}.sdPlugin.${stamp(this.now())}`);
+    if (o.dry) {
+      this.say(`  would move the installed plugin (${version}) to ${backup}, with Stream Deck quit, and link this checkout`);
+      return { kept: false, reopen: false, before: undefined };
+    }
+    this.say(`  the installed plugin (${version}) is a copy from a plugin file or the installer package`);
+    if (!(await this.confirm(`  Move it to ${backup} and link this checkout instead? Stream Deck quits while it changes.`))) {
+      return { kept: true, reopen: false, before: undefined };
+    }
+    const running = p.streamDeckRunning();
+    const before = running ? await this.pidOf(this.socket()) : undefined;
+    if (running) await this.quitStreamDeck();
+    try {
+      renameSync(dir, backup);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EXDEV") throw error;
+      cpSync(dir, backup, { recursive: true, verbatimSymlinks: true }); // another volume
+      rmSync(dir, { recursive: true, force: true });
+    }
+    this.say(`  moved it to ${backup}`);
+    return { kept: false, reopen: running, before };
   }
 
   /** Waits up to `seconds` for a bridge whose PID differs from `before`. @param {string} sock @param {number} seconds @param {number | undefined} before */

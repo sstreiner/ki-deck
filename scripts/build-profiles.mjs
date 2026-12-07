@@ -8,6 +8,8 @@
 // Output format: the "Version 3.0" profile that Stream Deck 7.x writes to ProfilesV3 and loads
 // from plugins: a zip holding <UUID>.sdProfile/manifest.json plus one Profiles/<UUID>/manifest.json
 // per page or folder. UUIDs are derived from the layout, so rebuilding does not change them.
+// Folder keys carry an image of their own (profiles/folder-key.mjs) in their page's Images/
+// folder, where Stream Deck keeps a key's custom image.
 // No dependencies beyond Node.js and macOS's /usr/bin/zip.
 
 import { execFileSync } from "node:child_process";
@@ -16,6 +18,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, ut
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { folderKeySvg } from "../profiles/folder-key.mjs";
 import { ACTIONS, DEVICES, PLUGIN, PROFILES } from "../profiles/layouts.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,6 +33,13 @@ function stableUuid(...parts) {
   const h = createHash("sha256").update(parts.join("\u0000")).digest("hex");
   const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** A key image's file name, shaped like the ones Stream Deck writes (26 characters and "Z"). */
+function imageName(...parts) {
+  const h = createHash("sha256").update(parts.join("\u0000")).digest();
+  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  return `${Array.from(h.subarray(0, 26), (b) => alphabet[b % alphabet.length]).join("")}Z`;
 }
 
 /** Resolves a profile entry into its device, grid and pages (main page first, then folders). */
@@ -171,7 +181,11 @@ function manifestProfiles(profiles) {
 
 const PLUGIN_REF = { Name: PLUGIN.name, UUID: PLUGIN.uuid, Version: readManifest().Version };
 
-function entry(cell, actionId, folderUuids) {
+/**
+ * One key's profile entry. `addImage(svg)` stores an image in the page's Images/ folder and
+ * returns its path relative to the page.
+ */
+function entry(cell, actionId, folderUuids, addImage) {
   if (cell.back) {
     return {
       ActionID: actionId,
@@ -199,8 +213,11 @@ function entry(cell, actionId, folderUuids) {
           FontSize: 12,
           FontStyle: "",
           FontUnderline: false,
+          // The image shows the name, centered with the icon. Stream Deck's own title would sit at
+          // the bottom edge; it stays in the profile, hidden, so "Show Title" brings it back.
+          Image: addImage(folderKeySvg(cell.title)),
           OutlineThickness: 2,
-          ShowTitle: true,
+          ShowTitle: false,
           Title: cell.title,
           TitleAlignment: "bottom",
           TitleColor: "#ffffff",
@@ -226,24 +243,32 @@ function entry(cell, actionId, folderUuids) {
 }
 
 /** Maps cells to "column,row" entries, or null when empty (as Stream Deck writes them). */
-function controllerActions(cells, idFor, folderUuids) {
+function controllerActions(cells, idFor, folderUuids, imagesFor) {
   const actions = {};
-  for (const [pos, cell] of cells) if (cell) actions[pos] = entry(cell, idFor(pos), folderUuids);
+  for (const [pos, cell] of cells) if (cell) actions[pos] = entry(cell, idFor(pos), folderUuids, imagesFor(pos));
   return Object.keys(actions).length ? actions : null;
 }
 
+/** A page's manifest, and the images its keys use (file name -> SVG markup). */
 function pageManifest(profile, page, folderUuids) {
   const { device, layout } = resolve(profile);
-  const id = (controller) => (pos) => stableUuid(profile.file, page?.id ?? "default", controller, pos);
+  const pageId = page?.id ?? "default";
+  const id = (controller) => (pos) => stableUuid(profile.file, pageId, controller, pos);
+  const images = {};
+  const imagesFor = (controller) => (pos) => (svg) => {
+    const name = `${imageName(profile.file, pageId, controller, pos)}.svg`;
+    images[name] = svg;
+    return `Images/${name}`;
+  };
   const keyCells = (page?.keys ?? []).flatMap((row, r) => row.map((cell, c) => [`${c},${r}`, cell]));
   // Dials and the infobar are repeated on every page and folder so they keep working there.
   const dialCells = page ? (layout.dials ?? []).map((cell, i) => [`${i},0`, cell]) : [];
   const infobarCells = page && layout.infobar ? [["1,0", layout.infobar]] : [];
 
-  const controllers = [{ Actions: controllerActions(keyCells, id("Keypad"), folderUuids), Type: "Keypad" }];
-  if (device.dials) controllers.push({ Actions: controllerActions(dialCells, id("Encoder"), folderUuids), Type: "Encoder" });
-  if (device.infobar) controllers.push({ Actions: controllerActions(infobarCells, id("Neo"), folderUuids), Type: "Neo" });
-  return { Controllers: controllers, Icon: "", Name: "" };
+  const controllers = [{ Actions: controllerActions(keyCells, id("Keypad"), folderUuids, imagesFor("Keypad")), Type: "Keypad" }];
+  if (device.dials) controllers.push({ Actions: controllerActions(dialCells, id("Encoder"), folderUuids, imagesFor("Encoder")), Type: "Encoder" });
+  if (device.infobar) controllers.push({ Actions: controllerActions(infobarCells, id("Neo"), folderUuids, imagesFor("Neo")), Type: "Neo" });
+  return { manifest: { Controllers: controllers, Icon: "", Name: "" }, images };
 }
 
 function profileFiles(profile) {
@@ -260,10 +285,12 @@ function profileFiles(profile) {
       Pages: { Current: uuids.main, Default: uuids.default, Pages: [uuids.main] },
       Version: "3.0",
     },
-    [`${root}.sdProfile/Profiles/${uuids.default.toUpperCase()}/manifest.json`]: pageManifest(profile, null, folderUuids),
   };
-  for (const page of pages) {
-    files[`${root}.sdProfile/Profiles/${uuids[page.id].toUpperCase()}/manifest.json`] = pageManifest(profile, page, folderUuids);
+  for (const page of [null, ...pages]) {
+    const dir = `${root}.sdProfile/Profiles/${uuids[page?.id ?? "default"].toUpperCase()}`;
+    const { manifest, images } = pageManifest(profile, page, folderUuids);
+    files[`${dir}/manifest.json`] = manifest;
+    for (const [name, svg] of Object.entries(images)) files[`${dir}/Images/${name}`] = svg;
   }
   return files;
 }
@@ -279,9 +306,9 @@ function listFiles(dir) {
 function build(profile) {
   const stage = mkdtempSync(join(tmpdir(), "kiro-profile-"));
   try {
-    for (const [path, json] of Object.entries(profileFiles(profile))) {
+    for (const [path, content] of Object.entries(profileFiles(profile))) {
       mkdirSync(join(stage, dirname(path)), { recursive: true });
-      writeFileSync(join(stage, path), `${JSON.stringify(json, null, 2)}\n`);
+      writeFileSync(join(stage, path), typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`);
     }
     const files = listFiles(stage);
     for (const p of [...files, ...new Set(files.flatMap((f) => ancestors(f)))]) utimesSync(join(stage, p), FIXED_TIME, FIXED_TIME);
