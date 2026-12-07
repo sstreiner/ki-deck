@@ -181,12 +181,7 @@ export function stripGallery(): Picture[] {
   ];
 }
 
-/** A Stream Deck folder key as the device draws it: the folder name under a folder icon. */
-export function folderKeyImage(title: string): string {
-  return plainKey("#22272e", icon("folder", 72, 56, 44, "#ffffff", { opacity: 0.9 }) + label(title));
-}
-
-/** The Back key inside a folder. */
+/** The Back key inside a folder. (Folder keys come from profiles/folder-key.mjs, as on the device.) */
 export function backKeyImage(): string {
   return plainKey("#22272e", icon("back", 72, 56, 40, "#ffffff", { opacity: 0.85 }) + label("Back"));
 }

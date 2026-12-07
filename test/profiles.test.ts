@@ -1,10 +1,74 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FOLDER_ICON, FONT, folderKeyLayout, folderKeySvg } from "../profiles/folder-key.mjs";
+import { icon, renderLockdown } from "../src/render/tiles";
 import { BUNDLED_PROFILES, installedCount, profileFor, switchWhenInstalled } from "../src/profiles";
 
 const manifest = JSON.parse(readFileSync(new URL("../net.streiner.ki-deck.sdPlugin/manifest.json", import.meta.url), "utf8"));
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+
+interface FolderKey {
+  profile: string;
+  page: string;
+  files: string[];
+  zip: string;
+  state: Record<string, unknown>;
+}
+
+/** Builds the profiles (deterministic, the same files `npm run build` writes) and returns every folder key in them. */
+function builtFolderKeys(): FolderKey[] {
+  execFileSync(process.execPath, [join(REPO, "scripts", "build-profiles.mjs")], { cwd: REPO, stdio: "ignore" });
+  const keys: FolderKey[] = [];
+  for (const name of manifest.Profiles.map((p: { Name: string }) => p.Name)) {
+    const zip = join(REPO, "net.streiner.ki-deck.sdPlugin", `${name}.streamDeckProfile`);
+    const files = execFileSync("/usr/bin/unzip", ["-Z1", zip], { encoding: "utf8" }).split("\n").filter(Boolean);
+    for (const page of files.filter((f) => f.endsWith("/manifest.json") && f.includes("/Profiles/"))) {
+      const json = JSON.parse(execFileSync("/usr/bin/unzip", ["-p", zip, page], { encoding: "utf8" }));
+      for (const controller of json.Controllers) {
+        for (const action of Object.values(controller.Actions ?? {}) as Array<{ UUID: string; States: Array<Record<string, unknown>> }>) {
+          if (action.UUID === "com.elgato.streamdeck.profile.openchild") keys.push({ profile: name, page, files, zip, state: action.States[0]! });
+        }
+      }
+    }
+  }
+  return keys;
+}
+
+describe("folder keys", () => {
+  const folders = builtFolderKeys();
+
+  it("use the plugin's own folder icon and font", () => {
+    expect(icon("folder", 12, 12, 24, "#fff")).toContain(`d="${FOLDER_ICON}"`);
+    expect(renderLockdown(false)).toContain(`font-family="${FONT}"`);
+  });
+
+  it("center the icon and the name together, for every folder in the profiles", () => {
+    const titles = [...new Set(folders.map((f) => String(f.state.Title)))];
+    expect(titles).toEqual(expect.arrayContaining(["Reasons", "Deck", "More", "Sessions", "Safety"]));
+    for (const title of titles) {
+      const l = folderKeyLayout(title);
+      expect((l.top + l.bottom) / 2, title).toBeCloseTo(72, 5);
+      expect(l.fontSize, title).toBeGreaterThanOrEqual(16);
+    }
+    expect(folderKeyLayout("A much longer folder name").fontSize).toBeLessThan(folderKeyLayout("Deck").fontSize);
+    expect(folderKeySvg("R&D <x>")).toContain(">R&amp;D &lt;x&gt;</text>");
+  });
+
+  it("carry that image in the built profiles, with Stream Deck's own title hidden", () => {
+    expect(folders.length).toBeGreaterThan(10);
+    for (const { profile, page, files, zip, state } of folders) {
+      expect(state.ShowTitle, profile).toBe(false);
+      expect(state.Image, profile).toMatch(/^Images\/[0-9A-Z]{26}Z\.svg$/);
+      const image = page.replace(/manifest\.json$/, String(state.Image)); // in the key's own page
+      expect(files, `${profile}: ${image}`).toContain(image);
+      expect(execFileSync("/usr/bin/unzip", ["-p", zip, image], { encoding: "utf8" })).toBe(folderKeySvg(String(state.Title)));
+    }
+  });
+});
 
 describe("bundled profiles", () => {
   it("match the manifest's Profiles list", () => {
