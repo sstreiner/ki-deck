@@ -181,6 +181,17 @@ describe("SessionRegistry", () => {
     expect(r.get("s1")?.state).toBe("working");
   });
 
+  it("gives a gate request for memory reflection its session, so the approval has a key", () => {
+    const r = registry();
+    const memory = { tool_name: "memory", tool_input: { command: "add" } };
+    r.ingest(ev("Stop"), meta, 0);
+    r.dismiss("s1");
+    expect(r.ingest(ev("PreToolUse", memory), meta, 30_000)).toBeUndefined(); // the observe event
+    expect(r.ingest(ev("PreToolUse", memory), meta, 30_010, "gate")).toMatchObject({ id: "s1", state: "idle", pending: [] });
+    r.ingest(ev("PostToolUse", memory), meta, 30_100);
+    expect(r.get("s1")?.state).toBe("idle"); // still background work, not a turn
+  });
+
   it("expires idle sessions after the idle timeout", () => {
     const r = registry();
     r.ingest({ ...ev("SessionStart"), session_id: "x" }, { ...meta, pid: undefined }, 0);

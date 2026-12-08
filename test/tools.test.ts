@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { categorize, describe as describeCall, gateCategory, redact, summarize } from "../src/bridge/tools";
+import { categorize, describe as describeCall, gateCategory, readsOnly, redact, summarize } from "../src/bridge/tools";
 
 describe("gateCategory (which tools Kiro's gate hooks run for)", () => {
   it.each([
@@ -13,6 +13,8 @@ describe("gateCategory (which tools Kiro's gate hooks run for)", () => {
     ["delete_file", "write"],
     ["edit_code", "write"], // new in Kiro IDE 1.6.8, tagged `write`
     ["create_artifact", "write"],
+    ["add_memory", "write"],
+    ["memory", "write"], // no write tag; gated by its own hook (hooks/ki-deck.json, `^memory$`)
     ["mcp_postgres_query", "mcp"],
     ["smart_relocate", undefined], // checked live: Kiro runs no gate hook for these
     ["semantic_rename", undefined],
@@ -21,6 +23,22 @@ describe("gateCategory (which tools Kiro's gate hooks run for)", () => {
     ["web_fetch", undefined],
   ])("%s -> %s", (name, gate) => {
     expect(gateCategory(name)).toBe(gate);
+  });
+});
+
+describe("readsOnly (gated calls that pass to Kiro's own rules)", () => {
+  it.each([
+    ["memory", { command: "list" }, true],
+    ["memory", { command: "get", title: "release-rules" }, true],
+    ["memory", { command: "add" }, false],
+    ["memory", { command: "update" }, false],
+    ["memory", { command: "delete" }, false],
+    ["memory", { command: "purge" }, false], // unknown: held like a write
+    ["memory", {}, false],
+    ["memory", "list", false],
+    ["execute_bash", { command: "list" }, false], // only the tools in the table
+  ])("%s %j -> %s", (name, input, expected) => {
+    expect(readsOnly(name, input)).toBe(expected);
   });
 });
 

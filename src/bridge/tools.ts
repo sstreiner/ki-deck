@@ -17,6 +17,9 @@ export const GATE_CATEGORIES: readonly GateCategory[] = ["shell", "write", "mcp"
  * Kiro IDE 1.6.8 (kiro.kiro-agent 1.1.1269) tagged list_processes `shell` (checked live: it runs
  * the shell gate now) and added edit_code with the `write` tag (read from the tags only).
  * MCP tools are named `mcp_<server>_<tool>` and all carry the `@mcp` tag.
+ * `memory` (Kiro IDE 1.6.42, kiro-cli 3.8.2) writes memories that later sessions read, but is
+ * tagged only builtin and context, so the `write` matcher misses it. hooks/ki-deck.json gates it
+ * with a hook of its own (matcher `^memory$`, `kd-hook gate write`); read from the code, not live.
  */
 const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
   execute_bash: "shell",
@@ -36,6 +39,7 @@ const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
   add_memory: "write",
   update_memory: "write",
   delete_memory: "write",
+  memory: "write",
   open_browser_page: "write",
   close_browser_page: "write",
   navigate_page: "write",
@@ -48,6 +52,20 @@ const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
 /** The gate whose hook Kiro runs for this tool, or undefined when no gate covers it. */
 export function gateCategory(toolName: string): GateCategory | undefined {
   return GATE_COVERED[toolName] ?? (/^mcp_/.test(toolName) ? "mcp" : undefined);
+}
+
+/** Operations of a gated tool that only read: its gate hook runs, but Kiro's own rules decide. */
+const READ_ONLY_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  memory: new Set(["list", "get"]),
+};
+
+/**
+ * True for a call its gate should not hold because it only reads (`memory` list or get). Anything
+ * else, a missing or unknown command included, is held like a write.
+ */
+export function readsOnly(toolName: string, input: unknown): boolean {
+  const command = typeof input === "object" && input !== null ? (input as Record<string, unknown>).command : undefined;
+  return typeof command === "string" && (READ_ONLY_COMMANDS[toolName]?.has(command) ?? false);
 }
 
 export function isGateCategory(value: unknown): value is GateCategory {
