@@ -2,7 +2,7 @@
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "UUID": "net.streiner.ki-deck",
   "Name": "ki-deck",
-  "Version": "0.13.2.0",
+  "Version": "0.13.3.0",
   "Author": "sstreiner",
   "Description": "See what every Kiro session is doing, approve or deny its actions, and jump to the one that needs you.",
   "Category": "ki-deck",

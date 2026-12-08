@@ -16,7 +16,7 @@ import { toolEnv } from "./bridge/system";
 import { installedCount, profileFor, switchWhenInstalled } from "./profiles";
 
 /** The plugin's version; `make version` (scripts/version.mjs) sets it with package.json. */
-const VERSION = "0.13.2";
+const VERSION = "0.13.3";
 
 const log = streamDeck.logger.createScope("bridge");
 const logger = {
