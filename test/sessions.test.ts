@@ -148,6 +148,39 @@ describe("SessionRegistry", () => {
     expect(dead.all()).toHaveLength(0);
   });
 
+  it("keeps a finished turn done through Kiro's memory reflection after Stop", () => {
+    // The sequence from a real IDE chat: Stop, then a `memory` call a minute later, then nothing.
+    const r = registry();
+    const memory = { tool_name: "memory", tool_input: { command: "add" } };
+    r.ingest(ev("UserPromptSubmit"), meta, 0);
+    r.ingest(ev("Stop"), meta, 60_000);
+    r.acknowledge("s1");
+    r.ingest(ev("PreToolUse", memory), meta, 120_000);
+    r.ingest(ev("PostToolUse", memory), meta, 120_150);
+    expect(r.get("s1")).toMatchObject({ state: "done", acknowledged: true, pending: [], counts: { tools: 1, turns: 1 } });
+    r.tick(120_150 + 600_001);
+    expect(r.get("s1")?.state).toBe("done"); // never stale
+
+    // Within a turn, memory is a turn tool like any other.
+    r.ingest(ev("UserPromptSubmit"), meta, 800_000);
+    r.ingest(ev("PreToolUse", memory), meta, 801_000);
+    expect(r.get("s1")).toMatchObject({ state: "working", pending: [{ name: "memory" }] });
+    r.ingest(ev("PostToolUse", memory), meta, 801_100);
+    expect(r.get("s1")).toMatchObject({ state: "working", pending: [] });
+  });
+
+  it("does not bring back a removed session for memory reflection alone", () => {
+    const r = registry();
+    const memory = { tool_name: "memory", tool_input: {} };
+    r.ingest(ev("Stop"), meta, 0);
+    r.dismiss("s1");
+    expect(r.ingest(ev("PreToolUse", memory), meta, 30_000)).toBeUndefined();
+    expect(r.ingest(ev("PostToolUse", memory), meta, 30_100)).toBeUndefined();
+    expect(r.all()).toHaveLength(0);
+    r.ingest(ev("UserPromptSubmit"), meta, 60_000);
+    expect(r.get("s1")?.state).toBe("working");
+  });
+
   it("expires idle sessions after the idle timeout", () => {
     const r = registry();
     r.ingest({ ...ev("SessionStart"), session_id: "x" }, { ...meta, pid: undefined }, 0);

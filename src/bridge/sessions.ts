@@ -113,6 +113,17 @@ export interface RegistryOptions {
 /** Tool categories Kiro may stop to ask about. A long-pending call here "may need you". */
 const PROMPTING: ReadonlySet<ToolCategory> = new Set(["shell", "write", "mcp"]);
 
+/**
+ * Tools Kiro also runs on its own after a turn's Stop, in the same session, with no prompt and no
+ * Stop of their own: memory reflection (a chat's "Memory reflection" setting, on by default) calls
+ * `memory` some seconds to a minute after the turn ended. Such a call must not reopen the turn,
+ * or the session would show Working, then Stale, until the idle timeout. Within a turn they count
+ * like any other tool.
+ */
+const AFTER_TURN_TOOLS: ReadonlySet<string> = new Set(["memory"]);
+
+const isToolEvent = (name: string): boolean => name === "PreToolUse" || name === "PostToolUse";
+
 export function toolKey(name: string, input: unknown): string {
   const digest = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
   return `${name}:${digest.slice(0, 16)}`;
@@ -157,7 +168,11 @@ export class SessionRegistry {
       return undefined;
     }
 
-    const s = this.sessions.get(id) ?? this.create(id, meta, now);
+    const known = this.sessions.get(id);
+    // Background work alone does not bring back a session the user removed (or one the bridge
+    // never saw): its next prompt or turn tool does.
+    if (!known && isToolEvent(name) && AFTER_TURN_TOOLS.has(str(event.tool_name))) return undefined;
+    const s = known ?? this.create(id, meta, now);
     this.updateOrigin(s, meta, str(event.cwd));
     s.lastEvent = now;
     s.promptOnly = undefined;
@@ -181,15 +196,17 @@ export class SessionRegistry {
           summary: summarize(toolName, event.tool_input),
           since: now,
         };
-        this.resume(s, now);
-        s.pending.push(call);
         s.lastTool = call;
         s.counts.tools++;
+        if (this.afterTurn(s, toolName)) break; // the turn stays finished; nothing to wait for
+        this.resume(s, now);
+        s.pending.push(call);
         break;
       }
       case "PostToolUse": {
-        const done = this.removePending(s, str(event.tool_name), event.tool_input);
-        this.resume(s, now);
+        const toolName = str(event.tool_name);
+        const done = this.removePending(s, toolName, event.tool_input);
+        if (!this.afterTurn(s, toolName)) this.resume(s, now);
         if (done) this.options.onToolDone?.(s, done, now);
         break;
       }
@@ -409,6 +426,11 @@ export class SessionRegistry {
     let i = s.pending.findIndex((t) => t.key === key);
     if (i < 0) i = s.pending.findIndex((t) => t.name === toolName);
     return i >= 0 ? s.pending.splice(i, 1)[0] : undefined;
+  }
+
+  /** Kiro's own background work after the turn ended (AFTER_TURN_TOOLS), not a turn tool. */
+  private afterTurn(s: Session, toolName: string): boolean {
+    return AFTER_TURN_TOOLS.has(toolName) && (s.state === "done" || s.state === "idle");
   }
 
   /** Tool events mean the turn is running, even if we missed its start. */
