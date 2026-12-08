@@ -115,10 +115,10 @@ const PROMPTING: ReadonlySet<ToolCategory> = new Set(["shell", "write", "mcp"]);
 
 /**
  * Tools Kiro also runs on its own after a turn's Stop, in the same session, with no prompt and no
- * Stop of their own: memory reflection (a chat's "Memory reflection" setting, on by default) calls
- * `memory` some seconds to a minute after the turn ended. Such a call must not reopen the turn,
- * or the session would show Working, then Stale, until the idle timeout. Within a turn they count
- * like any other tool.
+ * Stop of their own: memory reflection (a chat's "Memory reflection" setting; Kiro turns it on per
+ * account) calls `memory` some seconds to a minute after the turn ended. Such a call must not
+ * reopen the turn, or the session would show Working, then Stale, until the idle timeout. Within a
+ * turn they count like any other tool.
  */
 const AFTER_TURN_TOOLS: ReadonlySet<string> = new Set(["memory"]);
 
@@ -267,7 +267,7 @@ export class SessionRegistry {
     return true;
   }
 
-  /** The user cleared the session's key. Any later hook event brings it back. */
+  /** The user cleared the session's key. Any later hook event brings it back, except background work (AFTER_TURN_TOOLS). */
   dismiss(id: string): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
