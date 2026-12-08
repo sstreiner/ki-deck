@@ -228,6 +228,7 @@ stateDiagram-v2
 - Any later hook event brings a removed session back, as a new entry: a prompt in a reopened chat shows it as Working again. Its turn count and position start over.
 - A native Kiro prompt (companion extension, 7.4) from a session the hooks never reported (a chat opened before the hooks were installed) gets a Session key and an Inbox entry while it waits, and leaves with it.
 - Done turns stay in the Inbox until you focus the session, hold its key, or send a new prompt.
+- Kiro's memory reflection (a chat's "Memory reflection" setting, on by default) calls the `memory` tool some seconds to a minute after a turn's `Stop`, in the same session, with no prompt and no `Stop` of its own. Such a call leaves a finished turn Done (it used to reopen it as Working, then Stale until the idle timeout) and does not bring back a removed session. Within a turn, `memory` counts like any other tool.
 - A tool category comes from the tool name, because hook events carry no category: `execute_bash` is shell, `fs_write` and `str_replace` are write, `mcp_*` is MCP, and so on (`src/bridge/tools.ts`).
 - "May need you" heuristic for sessions without a gate: a shell, write or MCP call with no `PostToolUse` after `attention.mayNeedYouSeconds` (default 10) is shown amber. It is imprecise because a long-running command looks the same as a pending prompt.
 - `PreCompact` and `PostCompact` need Kiro CLI 3.1.0 or later in the CLI (this Mac has 3.0.0).
