@@ -689,7 +689,7 @@ A small Kiro extension (`extension/`, built from `src/companion/`, installed by 
 
 ## 8. Stream Deck plugin
 
-Stack (**built**): TypeScript, `@elgato/streamdeck` 3.0.4 (`SDKVersion: 3`; the manifest asks for Stream Deck 7.6+, which the Neo infobar needs), bundled with Rollup into `bin/plugin.js` and run on Stream Deck's own Node 24. `@elgato/cli` 1.10.4 links, validates and restarts it. All versions are pinned in `package.json`.
+Stack (**built**): TypeScript, `@elgato/streamdeck` 3.0.7 (`SDKVersion: 3`; the manifest asks for Stream Deck 7.6+, which the Neo infobar needs), bundled with Rollup into `bin/plugin.js` and run on Stream Deck's own Node 24. `@elgato/cli` 1.10.6 links, validates and restarts it. All versions are pinned in `package.json`.
 
 ### 8.1 Actions
 
@@ -746,9 +746,7 @@ The manifest is [`net.streiner.ki-deck.sdPlugin/manifest.json`](net.streiner.ki-
 - The plugin itself sends nothing over the network except the optional push provider, off by default (5.2): HTTPS only, no redirects, the workspace name (hidden in presentation mode) and the category, never code, commands or file names. Its token sits in `config.json` (`600`) and is never logged or shown by `doctor`. The activity report (5.7) is a local file with no scripts and no external resources. The Usage key starts `kiro-cli acp`, and kiro-cli asks Kiro's service for the account's usage with its own login. The plugin never reads or stores a Kiro token; it gets back plan, credits and reset date.
 - Deck sessions (5.9) run Kiro agents under your account, started by anything that can reach the socket, which means only your user. They start Supervised, so files and commands wait for Allow; in Autopilot they run tools on their own within Kiro's permission rules, with no hook or gate in front (kiro-cli runs no hooks for them). Lockdown stops them. Their transcripts (`~/.ki-deck/deck/`, mode `600`) contain prompts and replies in full; delete them when you no longer need them.
 - macOS will ask for Automation and Accessibility permissions for Stream Deck. Grant only what the focus adapters you use need.
-- Dependencies are pinned, and `npm ci` reports no vulnerabilities. Two transitive packages are patched through `overrides` in `package.json` until upstream catches up:
-  - `zod` 4.6.7 for `@elgato/utils` (via `@elgato/streamdeck` 3.0.4, the latest), which shipped zod 3.25 with a memory-exhaustion advisory (GHSA-mrhx-c7xc-m3w5). `@elgato/utils` only imports `zod/v4-mini`, which zod 4 still exports. Drop the override once Elgato depends on zod 4.6.6 or later.
-  - `deepmerge` (build-time only, via `@rollup/plugin-node-resolve`) is replaced by `vendor/deepmerge`, a drop-in with the same API that never copies `__proto__`, `constructor` or `prototype`. deepmerge 4.3.1 is the last release and has an unfixed prototype-poisoning advisory (GHSA-gcqx-w48m-w2h4). Drop the shim once deepmerge or the plugin releases a fix.
+- Dependencies are pinned, and `npm ci` reports no vulnerabilities. One transitive package is pinned through `overrides` in `package.json`: `ws` 8.23.1, which `@elgato/streamdeck` bundles into `plugin.js`. Elgato asks for `ws ^8.19.0`, a range that still admits versions with a memory-exhaustion advisory (GHSA-37g9-w4hg-h9qr, fixed in 8.23.0). Drop the override once Elgato requires 8.23.0 or later.
 - `allowScripts` in `package.json` denies the install script of `fsevents` (an optional macOS file watcher for rollup and vite). It ships a prebuilt binary, and the build never uses watch mode, so nothing needs compiling.
 
 ## 10. Install and configure
@@ -963,7 +961,6 @@ ki-deck/
 │   ├── docs/gallery.ts                   every key state and device page, for the handbook
 │   └── render/tiles.ts                   SVG images: keys, touch strips, the Neo infobar, press feedback
 ├── extension/                            Kiro companion extension: package.json; dist/ and *.vsix are generated
-├── vendor/deepmerge/                     prototype-safe deepmerge drop-in, wired in through package.json overrides (9)
 ├── test/                                 vitest: unit tests, and kd-hook against a live bridge (incl. approvals and companion)
 ├── profiles/layouts.mjs                  key layouts per device; built with the actions that exist
 ├── Makefile                              the build tool: make help
