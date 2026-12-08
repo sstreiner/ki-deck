@@ -23,7 +23,7 @@ import { listen, type BridgeServer, type HookRequest, type Reply } from "./serve
 import { attentionOf, SessionRegistry, type Attention, type HookEvent, type HookMeta, type Session, type ToolCall } from "./sessions";
 import { findExecutables, isAlive, runCommand, toolEnv, type Executables, type Runner } from "./system";
 import { ledgerFile, localDate, Today } from "./today";
-import { describe, GATE_CATEGORIES, gateCategory, isGateCategory, summarize, type GateCategory } from "./tools";
+import { describe, GATE_CATEGORIES, gateCategory, isGateCategory, readsOnly, summarize, type GateCategory } from "./tools";
 import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageTiming } from "./usage";
 
 export interface BridgePaths {
@@ -533,11 +533,14 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const now = this.now();
     const sessionId = typeof request.event.session_id === "string" ? request.event.session_id : "";
     // kd-hook's observer normally reported this PreToolUse a moment ago; if it was lost, use this one.
-    const s = (sessionId && this.registry.get(sessionId)) || this.registry.ingest(request.event, request.meta, now);
+    const s = (sessionId && this.registry.get(sessionId)) || this.registry.ingest(request.event, request.meta, now, "gate");
     if (!s) return askReply("Stream Deck could not identify the session. Decide in Kiro.");
     const toolName = typeof request.event.tool_name === "string" ? request.event.tool_name : "tool";
     this.registry.markGated(s.id, toolName, request.event.tool_input);
     if (this.lockdown) return { status: 403, body: LOCKDOWN_REASON };
+    // `memory` list or get: the memory gate hook runs for every memory call, but reads pass to
+    // Kiro's own rules, as they did before that hook existed.
+    if (readsOnly(toolName, request.event.tool_input)) return { status: 200 };
 
     const gate = this.settings.gate;
     const { decision } = this.approvals.request(

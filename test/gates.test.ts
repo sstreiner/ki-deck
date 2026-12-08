@@ -186,3 +186,67 @@ describe("UNGATED", () => {
     await waitFor(() => !bridge.lockdown);
   });
 });
+
+describe("memory gate (Kiro's memory tool has no write tag, so it has a hook of its own)", () => {
+  // hooks/ki-deck.json runs `kd-hook gate write` for the tool named exactly `memory`.
+  const gate = (c: object) => hook(["gate", "write"], { hook_event_name: "PreToolUse", ...c });
+  const turn = (session: string, event: string) => hook(["observe"], { hook_event_name: event, session_id: session, cwd: "/Users/me/shop" });
+
+  it("lets memory reads pass to Kiro's own rules while write is gated", async () => {
+    await bridge.setGate("write", true);
+    const read = call("m1", "memory", { command: "list" });
+    await pre(read);
+    expect(await gate(read)).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(bridge.targetApproval()).toBeUndefined();
+    await post(read);
+    expect(bridge.registry.get("m1")?.ungated).toBeUndefined();
+  });
+
+  it("holds memory reflection after a turn for the deck, and the turn stays done", async () => {
+    await bridge.setGate("write", true);
+    await turn("m2", "UserPromptSubmit");
+    await turn("m2", "Stop");
+    const add = call("m2", "memory", { command: "add", title: `release-rules-${n++}` });
+    await pre(add);
+    const waiting = gate(add);
+    const approval = await waitFor(() => bridge.targetApproval());
+    expect(approval).toMatchObject({ sessionId: "m2", category: "write", toolName: "memory" });
+    expect(bridge.registry.get("m2")?.state).toBe("done");
+    bridge.decide(approval.id, "deny", { by: "test" });
+    expect((await waiting).code).toBe(2);
+    expect(bridge.registry.get("m2")?.state).toBe("done");
+  });
+
+  it("holds memory reflection for a session the deck does not know (removed, or after a restart)", async () => {
+    await bridge.setGate("write", true);
+    const add = call("m3", "memory", { command: "add", title: `style-${n++}` });
+    await pre(add); // background work alone creates no session
+    expect(bridge.registry.get("m3")).toBeUndefined();
+    const waiting = gate(add);
+    const approval = await waitFor(() => bridge.targetApproval());
+    expect(approval).toMatchObject({ sessionId: "m3", toolName: "memory" }); // on the deck, not Kiro's prompt
+    bridge.decide(approval.id, "allow", { by: "test" });
+    expect((await waiting).code).toBe(0);
+    await post(add);
+    expect(bridge.registry.get("m3")?.state).toBe("idle");
+    expect(bridge.registry.get("m3")?.ungated).toBeUndefined();
+  });
+
+  it("flags a memory write in a turn that ran without its gate hook", async () => {
+    await bridge.setGate("write", true);
+    await turn("m4", "UserPromptSubmit");
+    const add = call("m4", "memory", { command: "add", title: "x" });
+    await pre(add);
+    await post(add); // the memory gate hook did not run
+    expect(bridge.registry.get("m4")?.ungated).toMatchObject({ tool: "memory", category: "write" });
+  });
+
+  it("blocks memory calls under lockdown without the bridge", async () => {
+    writeFileSync(paths.lockdown, "");
+    const result = await gate(call("m5", "memory", { command: "add", title: "x" }));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toMatch(/lockdown/);
+    rmSync(paths.lockdown);
+    await waitFor(() => !bridge.lockdown);
+  });
+});

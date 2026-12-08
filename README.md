@@ -228,7 +228,7 @@ stateDiagram-v2
 - Any later hook event brings a removed session back, as a new entry: a prompt in a reopened chat shows it as Working again. Its turn count and position start over.
 - A native Kiro prompt (companion extension, 7.4) from a session the hooks never reported (a chat opened before the hooks were installed) gets a Session key and an Inbox entry while it waits, and leaves with it.
 - Done turns stay in the Inbox until you focus the session, hold its key, or send a new prompt.
-- Kiro's memory reflection (a chat's "Memory reflection" setting; Kiro turns it on per account) calls the `memory` tool some seconds to a minute after a turn's `Stop`, in the same session, with no prompt and no `Stop` of its own. Such a call leaves a finished turn Done (it used to reopen it as Working, then Stale until the idle timeout) and does not bring back a removed session. Within a turn, `memory` counts like any other tool.
+- Kiro's memory reflection (a chat's "Memory reflection" setting; Kiro turns it on per account) calls the `memory` tool some seconds to a minute after a turn's `Stop`, in the same session, with no prompt and no `Stop` of its own. Such a call leaves a finished turn Done (it used to reopen it as Working, then Stale until the idle timeout) and does not bring back a removed session, unless it waits for an approval (the memory gate, 5.4). Within a turn, `memory` counts like any other tool.
 - A tool category comes from the tool name, because hook events carry no category: `execute_bash` is shell, `fs_write` and `str_replace` are write, `mcp_*` is MCP, and so on (`src/bridge/tools.ts`).
 - "May need you" heuristic for sessions without a gate: a shell, write or MCP call with no `PostToolUse` after `attention.mayNeedYouSeconds` (default 10) is shown amber. It is imprecise because a long-running command looks the same as a pending prompt.
 - `PreCompact` and `PostCompact` need Kiro CLI 3.1.0 or later in the CLI (this Mac has 3.0.0).
@@ -383,10 +383,12 @@ Which tools each gate covers is Kiro's choice, not ours: the hook matchers `shel
 | Gate | Tools it covers | Not covered (Kiro decides by its own rules) |
 |---|---|---|
 | `shell` | `execute_bash`, `execute_pwsh`, `control_bash_process` (and the pwsh variant), `get_process_output`; since Kiro IDE 1.6.8 also `list_processes` | |
-| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`; in the IDE also `edit_code` (Kiro IDE 1.6.8), `create_artifact`, `create_task`, the memory tools, the browser tools, `code` | `smart_relocate`, `semantic_rename` (they still pass Kiro's `fs_write` permission check) |
+| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`; in the IDE also `edit_code` (Kiro IDE 1.6.8), `create_artifact`, `create_task`, `add_memory`, `update_memory`, `delete_memory`, the browser tools, `code`; and `memory` through a hook of its own (below) | `smart_relocate`, `semantic_rename` (they still pass Kiro's `fs_write` permission check) |
 | `@mcp` | Every MCP tool, named `mcp_<server>_<tool>` in hook events | |
 
 `src/bridge/tools.ts` holds this table for the UNGATED alert and the display category.
+
+Kiro's `memory` tool (Kiro IDE 1.6.42 and kiro-cli 3.8.2, read from the code) saves memories that later sessions read, also on its own after a turn (memory reflection, section 4). It is tagged only builtin and context, so the `write` matcher misses it. A gate hook of its own runs the write gate for it, with the matcher `^memory$`: the anchors keep it off `add_memory` and its siblings, which the `write` matcher already covers. Its `list` and `get` calls pass to Kiro's own rules; `add`, `update`, `delete` and anything unknown wait for the deck while write is gated, and Lockdown blocks every `memory` call. With write gated and memory reflection on, expect one approval after a turn that Kiro wants to remember something from. Not checked live: memory is off for the account on this Mac.
 
 Gate switches: a Gate key (setting `category`: `shell`, `write` or `mcp`) turns that gate on or off with each press. It writes the same `gated` file as `ki-deck gate` (atomically, mode `600`), and the keys follow the CLI within a second. Turning a gate off hands the calls of that category still waiting on the deck to Kiro's own prompt (decided by `gate-off`), so nothing is left hanging. The bundled profiles put the three switches in the Agent folder.
 
@@ -394,7 +396,7 @@ Request banner: Request keys show the oldest waiting call, the one Allow and Den
 
 Gate rules:
 
-- Gated categories come from Kiro's own matchers (`shell`, `write`, `@mcp`), not from parsing tool names ourselves.
+- Gated categories come from Kiro's own matchers (`shell`, `write`, `@mcp`), not from parsing tool names ourselves. The one exception is `memory`, matched by name because Kiro gives it no write tag.
 - Every waiting call turns its Session key red ("Needs you", with the command and waiting time) and puts it first in the Inbox.
 - Allow, Deny and Decide in Kiro act on the oldest waiting call and show exactly what that is: category, redacted summary, workspace, and "1/3" when more are waiting. A press acts at once (on key-down, no hold, no confirmation) on the call the key showed, and shows a check mark. A key with nothing waiting flashes.
 - Deny variants: plain deny ("The user denied this on Stream Deck. Do not retry the same call; ask the user or try another approach."); deny with a preset reason from `denyReasons`, which the agent sees ("The user denied this on Stream Deck: Find the root cause first"); or Decide in Kiro, which hands the call to Kiro's own Allow/Deny prompt and focuses the window.
@@ -611,6 +613,7 @@ Installed as `~/.kiro/hooks/ki-deck.json`. It registers:
 | `PreToolUse` | `shell` | `kd-hook gate shell` | 600 s |
 | `PreToolUse` | `write` | `kd-hook gate write` | 600 s |
 | `PreToolUse` | `@mcp` | `kd-hook gate mcp` | 600 s |
+| `PreToolUse` | `^memory$` | `kd-hook gate write` | 600 s |
 
 Notes:
 

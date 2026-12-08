@@ -157,8 +157,12 @@ export class SessionRegistry {
     return [...this.sessions.values()];
   }
 
-  /** Applies one hook event. Returns the session it touched, or undefined for unusable events. */
-  ingest(event: HookEvent, meta: HookMeta, now: number): Session | undefined {
+  /**
+   * Applies one hook event. Returns the session it touched, or undefined for unusable events.
+   * `from: "gate"` is a gate request whose observe event never arrived: it always gets a session,
+   * background work included, because the approval it waits for needs one.
+   */
+  ingest(event: HookEvent, meta: HookMeta, now: number, from: "observe" | "gate" = "observe"): Session | undefined {
     const id = str(event.session_id);
     const name = str(event.hook_event_name);
     if (!id || !name) return undefined;
@@ -170,8 +174,8 @@ export class SessionRegistry {
 
     const known = this.sessions.get(id);
     // Background work alone does not bring back a session the user removed (or one the bridge
-    // never saw): its next prompt or turn tool does.
-    if (!known && isToolEvent(name) && AFTER_TURN_TOOLS.has(str(event.tool_name))) return undefined;
+    // never saw): its next prompt or turn tool does, or a gate request for it.
+    if (!known && from === "observe" && isToolEvent(name) && AFTER_TURN_TOOLS.has(str(event.tool_name))) return undefined;
     const s = known ?? this.create(id, meta, now);
     this.updateOrigin(s, meta, str(event.cwd));
     s.lastEvent = now;
