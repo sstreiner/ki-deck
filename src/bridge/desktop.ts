@@ -6,7 +6,7 @@
 // of a fixed script (-EncodedCommand, which execution policy does not apply to), other tools as
 // plain arguments. PowerShell starts slowly (about 1.5 s), and Constrained Language Mode on
 // managed PCs blocks Add-Type and COM objects, so on Windows the setup question and the idle
-// time come from kd-hook.exe (native/kd-hook/helpers_windows.go); PowerShell only opens files
+// time come from kd-hook.exe (hooks/kd-hook/helpers_windows.go); PowerShell only opens files
 // and shows toasts, where a failure costs nothing but the toast.
 
 import { win32 } from "node:path";

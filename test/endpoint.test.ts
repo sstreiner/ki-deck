@@ -1,6 +1,6 @@
 // The bridge's address and Kiro's workspace key are computed in four places: the bridge and
 // companion (src/bridge), the installer (scripts/install/core.mjs), the Windows command
-// (bin/ki-deck.mjs) and kd-hook (native/kd-hook, Go). They must agree on every OS.
+// (bin/ki-deck.mjs) and kd-hook (hooks/kd-hook, Go). They must agree on every OS.
 
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { goTarget as buildTarget, kdHookName as buildName } from "../scripts/bui
 import { goTarget as setupTarget, kdHookName as setupName } from "../src/bridge/setup";
 import { hookEnv, KD_HOOK } from "./support/kd-hook";
 
-// The same vectors are in native/kd-hook/endpoint_test.go.
+// The same vectors are in hooks/kd-hook/endpoint_test.go.
 const PIPES: Record<string, string> = {
   "C:\\Users\\Me\\.ki-deck": "\\\\.\\pipe\\ki-deck-0ee44731eb5233dc",
   "c:/Users/Me/.ki-deck/": "\\\\.\\pipe\\ki-deck-0ee44731eb5233dc",

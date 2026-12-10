@@ -1,5 +1,5 @@
 // Where the bridge listens, for the ki-deck folder `base`. The same rule is in
-// native/kd-hook/endpoint.go and scripts/install/core.mjs; test/endpoint.test.ts keeps all
+// hooks/kd-hook/endpoint.go and scripts/install/core.mjs; test/endpoint.test.ts keeps all
 // three in step.
 //
 //   POSIX (macOS, Linux): <base>/run/bridge.sock, a Unix domain socket, 0600 in a 0700 folder
@@ -36,7 +36,7 @@ export function isPipe(endpoint: string): boolean {
 // writes a new secret at every start into run/, which only this user can read, and answers a
 // client's nonce with an HMAC of it. On a pipe the companion and the command line ask for that
 // proof first, on the connection they then send on (provenConnection). kd-hook checks the pipe
-// server's account instead (native/kd-hook/dial_windows.go). bin/ki-deck.mjs, which stands
+// server's account instead (hooks/kd-hook/dial_windows.go). bin/ki-deck.mjs, which stands
 // alone, has its own copy of the client side.
 
 export const NONCE_HEADER = "x-kd-nonce";
