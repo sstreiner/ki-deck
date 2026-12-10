@@ -1,18 +1,17 @@
-// macOS notifications. Uses terminal-notifier when installed (a click brings the session's
-// app forward), otherwise AppleScript's display notification. With `notifications.push` set,
-// the same moments also go to the phone (push.ts), with less detail: never a command or file.
+// Desktop notifications. On macOS terminal-notifier when installed (a click brings the
+// session's app forward), otherwise AppleScript's display notification; a toast on Windows;
+// notify-send on Linux (desktop.ts). `notifications.macos` switches them on and off on every OS.
+// With `notifications.push` set, the same moments also go to the phone (push.ts), with less
+// detail: never a command or file.
 
 import type { Approval } from "./approvals";
 import type { Config } from "./config";
 import { inQuietHours } from "./config";
+import { notification, type DesktopOS } from "./desktop";
 import { appBundleFor } from "./focus";
 import type { PushEvent, Pusher } from "./push";
 import type { Session, ToolCall } from "./sessions";
 import type { Executables, Runner } from "./system";
-
-const DISPLAY_NOTIFICATION = `on run argv
-  display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)
-end run`;
 
 export class Notifier {
   constructor(
@@ -21,6 +20,7 @@ export class Notifier {
     private readonly run: Runner,
     private readonly now: () => Date = () => new Date(),
     private readonly pusher?: Pusher,
+    private readonly os: DesktopOS = "darwin",
   ) {}
 
   async turnFinished(s: Session, turnMs: number): Promise<void> {
@@ -81,7 +81,7 @@ export class Notifier {
     const title = cfg.presentationMode ? "Kiro" : `Kiro: ${s.workspace || "session"}`;
     const sound = cfg.notifications.sound || "default";
 
-    if (this.bins.terminalNotifier) {
+    if (this.os === "darwin" && this.bins.terminalNotifier) {
       const result = await this.run(this.bins.terminalNotifier, [
         "-title", title,
         "-message", message,
@@ -91,7 +91,8 @@ export class Notifier {
       ]);
       if (result.ok) return;
     }
-    await this.run("/usr/bin/osascript", ["-e", DISPLAY_NOTIFICATION, title, message, sound]);
+    const step = notification({ title, message, tag: `ki-deck-${s.id}`, sound }, this.os, this.bins.notifySend);
+    if (step) await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
   }
 }
 

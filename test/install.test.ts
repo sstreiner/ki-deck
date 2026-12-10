@@ -1,13 +1,15 @@
 // The installer (scripts/install/core.mjs) against temporary folders: in-process with a fake
 // platform and runner, and once end to end through scripts/install.mjs on macOS.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { install, PATH_HINT_PREFIX, type Deps, type Platform, type RunOptions } from "../scripts/install/core.mjs";
+import { install, PATH_HINT_PREFIX, windowsHookFile, type Deps, type Platform, type RunOptions } from "../scripts/install/core.mjs";
 import { macos } from "../scripts/install/macos.mjs";
+import { cmdArgument, spawnTarget } from "../scripts/install/spawn.mjs";
+import { KD_HOOK } from "./support/kd-hook";
 
 const REPO = join(__dirname, "..");
 const roots: string[] = [];
@@ -26,12 +28,14 @@ const modeOf = (path: string) => statSync(path).mode & 0o777;
 interface FixtureOptions {
   /** A package's setup/ folder (default) or a repository checkout. */
   repo?: boolean;
-  /** Executables on the PATH besides curl and shasum. */
+  /** Executables on the PATH besides curl and shasum (and Go in a checkout). */
   tools?: string[];
+  /** The Windows platform instead of macOS. */
+  windows?: boolean;
 }
 
 /** A source folder (package or repo), an empty home and a PATH with fake tools. */
-function fixture({ repo = false, tools = ["kiro"] }: FixtureOptions = {}) {
+function fixture({ repo = false, tools = ["kiro"], windows = false }: FixtureOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "sdk-install-"));
   roots.push(root);
   const src = join(root, "src");
@@ -39,10 +43,18 @@ function fixture({ repo = false, tools = ["kiro"] }: FixtureOptions = {}) {
   const fakebin = join(root, "fakebin");
   const base = join(home, ".ki-deck");
   mkdirSync(home);
-  write(join(src, "hooks", "kd-hook"), "#!/bin/sh\n# kd-hook v2\n", 0o755);
-  write(join(src, "hooks", "ki-deck.json"), '{ "version": "v1", "hooks": [] }\n');
+  // kd-hook builds, as `npm run kd-hook` (a checkout) or the package (all of them) leave them.
+  for (const target of ["darwin-arm64", "darwin-amd64"]) write(join(src, "hooks", "bin", target, "kd-hook"), "kd-hook v2\n", 0o755);
+  write(join(src, "hooks", "bin", "windows-amd64", "kd-hook.exe"), "kd-hook v2\n", 0o755);
+  write(
+    join(src, "hooks", "ki-deck.json"),
+    `${JSON.stringify({ version: "v1", hooks: [{ name: "ki-deck gate shell", trigger: "PreToolUse", action: { type: "command", command: '"$HOME/.ki-deck/bin/kd-hook" gate shell' } }] })}\n`,
+  );
   write(join(src, "bin", "ki-deck"), "#!/bin/sh\necho \"doctor ok\"\n", 0o755);
+  write(join(src, "bin", "ki-deck.mjs"), 'console.log("doctor ok");\n');
+  write(join(src, "bin", "ki-deck.cmd"), "@echo off\r\n");
   write(join(src, "config", "config.default.json"), '{ "default": true }\n');
+  if (repo) tools = [...tools, "go"];
   if (repo) {
     write(join(src, "package.json"), '{ "name": "ki-deck", "version": "0.11.0" }\n');
     mkdirSync(join(src, "net.streiner.ki-deck.sdPlugin"));
@@ -58,8 +70,22 @@ function fixture({ repo = false, tools = ["kiro"] }: FixtureOptions = {}) {
   const ran: Array<{ cmd: string; args: string[]; options?: RunOptions }> = [];
   const lines: string[] = [];
   const errors: string[] = [];
+  const userPath: string[] = [];
   const platform: Platform = {
-    checkSystem: () => "macOS 26.0",
+    style: windows ? "windows" : "posix",
+    machine: windows ? "PC" : "Mac",
+    requiredTools: windows ? [] : ["curl", "shasum"],
+    kdHookTarget: () => (windows ? ["windows", "amd64"] : ["darwin", "arm64"]),
+    offersNotifier: !windows,
+    ...(windows
+      ? {
+          addToUserPath: async (dir: string, dry: boolean) => {
+            if (!dry) userPath.push(dir);
+            return "added" as const;
+          },
+        }
+      : {}),
+    checkSystem: () => (windows ? "Windows 11 Pro (10.0.26100)" : "macOS 26.0"),
     appVersion: (name) => (name === "Kiro" ? "1.4.154" : "7.6.1"),
     bundledKiro: () => undefined,
     pluginsDir: join(root, "Plugins"),
@@ -74,7 +100,7 @@ function fixture({ repo = false, tools = ["kiro"] }: FixtureOptions = {}) {
   const deps: Deps = {
     root: src,
     home,
-    env: { PATH: `${fakebin}:${localBin}` },
+    env: { PATH: [fakebin, localBin].join(delimiter) },
     nodeVersion: "24.11.0",
     interactive: false,
     ask: async () => "n",
@@ -90,10 +116,14 @@ function fixture({ repo = false, tools = ["kiro"] }: FixtureOptions = {}) {
     bridgePid: async () => undefined,
   };
   const output = () => lines.join("\n");
-  return { root, src, home, base, fakebin, localBin, deps, platform, ran, output, errors };
+  return { root, src, home, base, fakebin, localBin, deps, platform, ran, output, errors, userPath };
 }
 
-describe("install", () => {
+/** The installer's own build of kd-hook in a checkout, before anything else it runs. */
+const buildsKdHook = (f: ReturnType<typeof fixture>) => [process.execPath, join(f.src, "scripts", "build-kd-hook.mjs")].join(" ");
+
+// POSIX: symlinks, modes and sh scripts (the fake tools).
+describe.skipIf(process.platform === "win32")("install", () => {
   it("installs the Kiro side from a package into an empty home", async () => {
     const f = fixture();
     f.platform.loginShellPath = async () => `/usr/bin:${f.localBin}`;
@@ -271,13 +301,14 @@ describe("install", () => {
     write(join(f.src, "extension", "ki-deck-companion-0.6.0.vsix"), "zip");
     expect(await install(["--yes"], f.deps)).toBe(0);
     const commands = f.ran.map((r) => [r.cmd, ...r.args].join(" "));
-    expect(commands.slice(0, 4)).toEqual([
+    expect(commands.slice(0, 5)).toEqual([
+      buildsKdHook(f),
       "npm ci",
       "npm run build",
       `npm exec --no -- streamdeck link ${join(f.src, "net.streiner.ki-deck.sdPlugin")}`,
       "npm run companion",
     ]);
-    expect(f.ran[0]!.options).toMatchObject({ cwd: f.src, inherit: true });
+    expect(f.ran[1]!.options).toMatchObject({ cwd: f.src, inherit: true });
     expect(f.output()).toContain("Stream Deck is not running: open it to load the plugin");
     expect(readFileSync(join(f.base, "VERSION"), "utf8")).toBe("0.11.0\n");
   });
@@ -402,7 +433,7 @@ describe.runIf(process.platform === "darwin")("macOS login shell PATH", () => {
   });
 });
 
-describe("ki-deck uninstall", () => {
+describe.skipIf(process.platform === "win32")("ki-deck uninstall", () => {
   it("removes the command's links and keeps the config", async () => {
     const f = fixture();
     await install(["--yes"], f.deps);
@@ -425,7 +456,7 @@ describe("ki-deck uninstall", () => {
 describe.runIf(process.platform === "darwin")("install.mjs end to end", () => {
   it("runs from a package's setup folder with a bare environment, as the plugin starts it", () => {
     const f = fixture({ tools: ["kiro"] });
-    for (const file of ["install.mjs", "install/core.mjs", "install/macos.mjs"]) {
+    for (const file of ["install.mjs", "install/core.mjs", "install/macos.mjs", "install/windows.mjs", "install/spawn.mjs"]) {
       mkdirSync(dirname(join(f.src, "scripts", file)), { recursive: true });
       copyFileSync(join(REPO, "scripts", file), join(f.src, "scripts", file));
     }
@@ -447,5 +478,104 @@ describe.runIf(process.platform === "darwin")("install.mjs end to end", () => {
     // The doctor's output (a child process) follows the installer's own lines.
     expect(result.stdout.indexOf("doctor ok")).toBeGreaterThan(result.stdout.indexOf("==> Checking the result"));
     expect(result.stdout).toContain("add this to ~/.zshrc"); // no PATH folder in this home
+  });
+});
+
+describe("the hook file on Windows", () => {
+  const source = readFileSync(join(REPO, "hooks", "ki-deck.json"), "utf8");
+
+  it("names kd-hook.exe through %USERPROFILE%, which cmd.exe expands (it knows no $HOME)", () => {
+    const home = "C:\\Users\\Me";
+    const hooks = JSON.parse(windowsHookFile(source, `${home}\\.ki-deck`, home)).hooks as Array<{ action: { command: string } }>;
+    expect(hooks.length).toBe(JSON.parse(source).hooks.length);
+    for (const h of hooks) expect(h.action.command).toMatch(/^"%USERPROFILE%\\\.ki-deck\\bin\\kd-hook\.exe" (observe|gate (shell|write|mcp))$/);
+  });
+
+  it("names it by its path for another ki-deck folder (KI_DECK_HOME)", () => {
+    const hooks = JSON.parse(windowsHookFile(source, "D:\\Tools\\ki-deck", "C:\\Users\\Me")).hooks as Array<{ action: { command: string } }>;
+    expect(hooks[0]!.action.command).toBe('"D:\\Tools\\ki-deck\\bin\\kd-hook.exe" observe');
+  });
+});
+
+describe("starting .cmd files on Windows", () => {
+  it("runs them through cmd.exe, quoted and escaped as cross-spawn does", () => {
+    const target = spawnTarget("C:\\Program Files\\nodejs\\npm.cmd", ["exec", "--no", "--", "streamdeck", "link", "C:\\Users\\Me & Co\\ki-deck"], "win32");
+    expect(target.verbatim).toBe(true);
+    expect(target.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(target.args[3]).toBe('"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"exec^^^" ^^^"--no^^^" ^^^"--^^^" ^^^"streamdeck^^^" ^^^"link^^^" ^^^"C:\\Users\\Me^^^ ^^^&^^^ Co\\ki-deck^^^""');
+    expect(cmdArgument('say "hi" 100%')).toBe('^^^"say^^^ \\^^^"hi\\^^^"^^^ 100^^^%^^^"');
+  });
+
+  it("starts programs directly", () => {
+    expect(spawnTarget("C:\\Kiro\\Kiro.exe", ["--version"], "win32")).toEqual({ file: "C:\\Kiro\\Kiro.exe", args: ["--version"], verbatim: false });
+    expect(spawnTarget("npm", ["ci"], "darwin")).toEqual({ file: "npm", args: ["ci"], verbatim: false });
+  });
+
+  it.runIf(process.platform === "win32")("hands every argument through a real .cmd unchanged", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sdk cmd & co-"));
+    roots.push(dir);
+    const echo = join(dir, "echo args.cmd");
+    writeFileSync(echo, `@"${process.execPath}" -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n`);
+    const args = ["plain", "with space", 'quo"te', "a&b|c<d>e^f", "100%", "!bang!", "(paren)", "trailing\\", ""];
+    const target = spawnTarget(echo, args, "win32");
+    const result = spawnSync(target.file, target.args, { windowsVerbatimArguments: target.verbatim, encoding: "utf8" });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(args);
+  });
+});
+
+describe.runIf(process.platform === "win32")("install on Windows", () => {
+  it("installs kd-hook.exe, the ki-deck command and the hook file, and puts the command on the PATH", async () => {
+    const f = fixture({ windows: true });
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(f.errors).toEqual([]);
+    expect(readFileSync(join(f.base, "bin", "kd-hook.exe"), "utf8")).toBe("kd-hook v2\n");
+    expect(existsSync(join(f.base, "bin", "ki-deck.cmd"))).toBe(true);
+    expect(existsSync(join(f.base, "bin", "ki-deck.mjs"))).toBe(true);
+    expect(existsSync(join(f.base, "bin", "ki-deck"))).toBe(false); // the sh command is macOS's
+    const hook = JSON.parse(readFileSync(join(f.home, ".kiro", "hooks", "ki-deck.json"), "utf8"));
+    expect(hook.hooks[0].action.command).toBe('"%USERPROFILE%\\.ki-deck\\bin\\kd-hook.exe" gate shell');
+    expect(f.userPath).toEqual([join(f.base, "bin")]);
+    const vsix = join(f.src, "extension", "ki-deck-companion-0.5.0.vsix");
+    expect(f.ran.map((r) => [r.cmd, ...r.args])).toEqual([
+      [join(f.fakebin, "kiro"), "--install-extension", vsix, "--force"],
+      [process.execPath, join(f.base, "bin", "ki-deck.mjs"), "doctor"],
+    ]);
+    expect(f.output()).toContain("every new Kiro IDE and CLI session on this PC reports to Stream Deck");
+    expect(f.output()).not.toContain("terminal-notifier");
+  });
+
+  it("replaces a kd-hook.exe that is running (a gate waiting on the deck), and removes the old one later", async () => {
+    const f = fixture({ windows: true });
+    // The real kd-hook, waiting for its event on stdin, as a running program Windows cannot replace.
+    const installed = join(f.base, "bin", "kd-hook.exe");
+    mkdirSync(dirname(installed), { recursive: true });
+    copyFileSync(KD_HOOK, installed);
+    const running = spawn(installed, ["observe"], { env: { KI_DECK_HOME: f.base, SystemRoot: process.env.SystemRoot ?? "C:\\Windows" } });
+    const exited = new Promise((done) => running.on("close", done));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(readFileSync(installed, "utf8")).toBe("kd-hook v2\n");
+    expect(readdirSync(join(f.base, "bin")).filter((n) => n.includes(".old-"))).toHaveLength(1); // still running
+    running.stdin.end("{}");
+    await exited;
+    await install(["--yes"], f.deps);
+    expect(readdirSync(join(f.base, "bin")).filter((n) => n.includes(".old-"))).toEqual([]);
+  }, 20_000);
+
+  it("names kd-hook by its path for a ki-deck folder of its own", async () => {
+    const f = fixture({ windows: true });
+    const base = join(f.root, "elsewhere", "ki-deck");
+    f.deps.env.KI_DECK_HOME = base;
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    const hook = JSON.parse(readFileSync(join(f.home, ".kiro", "hooks", "ki-deck.json"), "utf8"));
+    expect(hook.hooks[0].action.command).toBe(`"${join(base, "bin", "kd-hook.exe")}" gate shell`);
+  });
+
+  it("needs Go in a checkout, to build kd-hook", async () => {
+    const f = fixture({ windows: true, repo: true, tools: ["kiro", "npm"] });
+    rmSync(join(f.fakebin, "go"));
+    expect(await install(["--yes"], f.deps)).toBe(1);
+    expect(f.errors.join("\n")).toContain("Go not found: it builds kd-hook");
   });
 });

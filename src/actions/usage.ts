@@ -25,7 +25,8 @@ const viewOf = (settings: UsageSettings) => (settings.view === "today" ? "today"
 /**
  * Shows Kiro credits used this billing cycle, or today's activity.
  * Credits: press to refresh, hold to open the activity report. Today: press to open the report.
- * Credits come from kiro-cli (no model call), every `usage.refreshMinutes` while a key shows them.
+ * Credits come from a Kiro window's agent (through the companion), else kiro-cli (no model call),
+ * every `usage.refreshMinutes` while a key shows them.
  * As a dial (Stream Deck +) it shows credits on the touch strip; push or tap refreshes, touch and
  * hold opens the report.
  */

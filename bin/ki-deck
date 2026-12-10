@@ -322,7 +322,7 @@ cmd_doctor() {
       warn "kiro-cli chat uses the ${engine:-default V2} engine, which ignores ~/.kiro/hooks. Run: kiro-cli settings chat.agentEngine v3 (or start chats with --agent-engine v3)"
     fi
   else
-    warn "kiro-cli not found (only needed for CLI sessions and deck sessions)"
+    warn "kiro-cli not found (only needed for CLI sessions, deck sessions, and credits while no Kiro window is open)"
   fi
   companion=$(ls -d "$KIRO_EXTENSIONS/$COMPANION_ID-"* 2>/dev/null | sed "s|.*/$COMPANION_ID-||" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
   if [ -n "$companion" ]; then

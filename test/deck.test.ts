@@ -317,7 +317,8 @@ describe("deck sessions", () => {
   });
 });
 
-describe("ki-deck deck", () => {
+// The sh command parses JSON with macOS's JavaScriptCore (osascript), so it runs on macOS only.
+describe.runIf(process.platform === "darwin")("ki-deck deck", () => {
   const CLI = join(import.meta.dirname, "..", "bin", "ki-deck");
   const cli = (...args: string[]) =>
     new Promise<{ code: number; out: string }>((resolve) => {

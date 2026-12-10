@@ -19,6 +19,7 @@ import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
+import { bridgeEndpoint } from "../bridge/endpoint";
 import { optionOf, type PermissionAsk } from "./ask";
 import { BridgeLink, type CompanionCommand } from "./bridge-link";
 import { ContextPoller } from "./context";
@@ -26,7 +27,7 @@ import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
 import { newerInstalled } from "./update";
 
 /** Must equal extension/package.json "version" (a test checks). Traced at start for `doctor`. */
-export const VERSION = "0.7.0";
+export const VERSION = "0.9.0";
 const EXTENSION_ID = "sstreiner.ki-deck-companion";
 /** Kiro's agent extension, which starts each window's agent (and decides then whether hooks run). */
 const KIRO_AGENT_ID = "kiro.kiroAgent";
@@ -39,7 +40,7 @@ const UPDATE_CHECK_MS = 60_000;
 /** A bridge without the command stream (plugin before 0.8.0) is asked again this rarely. */
 const OLD_BRIDGE_RETRY_MS = 60_000;
 
-const link = new BridgeLink(join(BASE, "run", "bridge.sock"));
+const link = new BridgeLink(bridgeEndpoint(BASE));
 
 let hub: HubClient | undefined;
 let endpoint: Endpoint | undefined;
@@ -127,7 +128,7 @@ function openCommands(): void {
   const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
   let opened = false;
   closeCommands = link.commands(
-    { pid: process.pid, version: VERSION, folders },
+    { pid: process.pid, version: VERSION, folders, features: ["usage"] },
     {
       onOpen: () => {
         opened = true;
@@ -166,14 +167,32 @@ async function runCommand(command: CompanionCommand): Promise<void> {
       return;
     }
     if (command.kind === "terminal") {
-      const shown = await showTerminal(command.tty);
-      log(`SHOW terminal ${command.tty}${shown ? "" : ": no terminal of this window runs on it"}`);
+      const shown = await showTerminal(command.tty, command.pids ?? []);
+      log(`SHOW terminal ${terminalLabel(command)}${shown ? "" : ": no terminal of this window runs it"}`);
       return;
     }
+    if (command.kind === "usage") return await reportUsage(command.requestId);
     await setSessionConfig(command);
   } catch (err) {
-    const target = command.kind === "focus" ? command.sessionId : command.kind === "terminal" ? command.tty : command.sessionId;
+    const target =
+      command.kind === "focus" ? command.sessionId : command.kind === "terminal" ? terminalLabel(command) : command.kind === "usage" ? "the account" : command.sessionId;
     log(`could not run ${command.kind} for ${target}: ${String(err)}`);
+  }
+}
+
+/**
+ * Asks this window's agent for the account's usage and hands Kiro's answer to the bridge as it
+ * is (the bridge reads it as it reads kiro-cli's). Always answers, so the bridge can fall back to
+ * kiro-cli at once. Successes are not logged: the bridge asks every 15 s while an agent works.
+ */
+async function reportUsage(requestId: string): Promise<void> {
+  try {
+    if (!hub) throw new Error("Kiro agent hub is not connected");
+    await link.usageResult(process.pid, requestId, { ok: true, result: await hub.usage() });
+  } catch (err) {
+    const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+    await link.usageResult(process.pid, requestId, { ok: false, error });
+    log(`USAGE failed: ${error}`);
   }
 }
 
@@ -195,11 +214,30 @@ async function setSessionConfig(command: Extract<CompanionCommand, { kind: "set_
   }
 }
 
-/** Brings forward the integrated terminal whose shell runs on `tty` (kiro-cli inside Kiro). */
-async function showTerminal(tty: string): Promise<boolean> {
+function terminalLabel(command: Extract<CompanionCommand, { kind: "terminal" }>): string {
+  return command.tty || `of process ${command.pids?.[0] ?? "?"}`;
+}
+
+/**
+ * Brings forward the integrated terminal kiro-cli runs in: the one whose shell is an ancestor of
+ * kiro-cli's agent (`pids`, from kd-hook, on every OS), else the one whose shell runs on `tty`
+ * (bridges before 0.14 send only that, and only on macOS).
+ */
+async function showTerminal(tty: string, pids: number[]): Promise<boolean> {
+  const ancestors = new Set(pids);
+  const shells: Array<{ terminal: vscode.Terminal; pid: number }> = [];
   for (const terminal of vscode.window.terminals) {
     const pid = await terminal.processId;
-    if (pid !== undefined && (await ttyOf(pid)) === tty) {
+    if (pid === undefined) continue;
+    if (ancestors.has(pid)) {
+      terminal.show(false);
+      return true;
+    }
+    shells.push({ terminal, pid });
+  }
+  if (!tty || process.platform === "win32") return false;
+  for (const { terminal, pid } of shells) {
+    if ((await ttyOf(pid)) === tty) {
       terminal.show(false);
       return true;
     }
@@ -342,7 +380,11 @@ function log(line: string): void {
 
 async function trace(entry: Record<string, unknown>): Promise<void> {
   try {
-    await mkdir(join(BASE, "run"), { recursive: true, mode: 0o700 });
+    // Not recursive: after `ki-deck uninstall --purge` a window still running the companion
+    // must not create ~/.ki-deck again.
+    await mkdir(join(BASE, "run"), { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "EEXIST") throw err;
+    });
     await appendFile(TRACE, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
   } catch {
     // the trace is best effort

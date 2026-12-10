@@ -51,6 +51,12 @@ jobs:
         with:
           node-version: 24
 
+      # kd-hook (native/kd-hook) for every OS; go.mod pins the toolchain.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: native/kd-hook/go.mod
+          cache: false
+
       - name: Build and publish
         id: release
         env:

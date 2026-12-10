@@ -4,6 +4,7 @@
 // permission request with the full question (and resends the waiting ones on connect), and an
 // observer answers exactly one of them with `_kiro/permission/respond`, as Kiro's dialog does.
 
+import { pathKey } from "../bridge/paths";
 import { contextFromShow, parseAskResolved, parsePermissionAsk, type AskResolved, type PermissionAsk } from "./ask";
 
 export interface Endpoint {
@@ -110,6 +111,15 @@ export class HubClient {
     return contextFromShow(await this.request("_kiro/session/context", { sessionId, subcommand: "show" }));
   }
 
+  /**
+   * The account's usage (plan, credits, reset date), as kiro-cli reports it: the window's agent
+   * runs the same `_kiro/account/getUsage` with the window's login. It names no session, so the
+   * hub subscribes nobody to anything and the observer connection can ask.
+   */
+  usage(): Promise<unknown> {
+    return this.request("_kiro/account/getUsage", {});
+  }
+
   close(): void {
     this.ws?.close();
     this.onClose("closed by us");
@@ -184,6 +194,7 @@ export class HubClient {
 
 /** The endpoint of this window's agent: the one whose folders match the workspace folders. */
 export function pickEndpoint(endpoints: Endpoint[], workspaceFolders: string[]): Endpoint | undefined {
-  const mine = new Set(workspaceFolders);
-  return endpoints.find((e) => e.folders.some((f) => mine.has(f.path)));
+  // Windows folders may differ in case and separators ("c:\x" here, "C:/x" there).
+  const mine = new Set(workspaceFolders.map(pathKey));
+  return endpoints.find((e) => e.folders.some((f) => mine.has(pathKey(f.path))));
 }

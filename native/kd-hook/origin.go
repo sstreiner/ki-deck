@@ -1,0 +1,152 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+)
+
+// The Kiro IDE's bundle ID. The bridge uses it as the app's ID on every OS (src/bridge/focus.ts).
+const kiroBundle = "dev.kiro.desktop"
+
+// How far up the process tree the ancestors header reaches.
+const maxAncestors = 8
+
+// proc is one process as the hook sees it.
+type proc struct {
+	ppid int
+	// Controlling terminal ("ttys002" on macOS, "pts/3" on Linux); "" for none. Windows has none.
+	tty string
+	// Executable path when known, else its name.
+	exe string
+}
+
+// procTable looks up processes by PID.
+type procTable interface {
+	lookup(pid int) (proc, bool)
+}
+
+// origin is where a session runs, reported to the bridge as X-KD-* headers.
+type origin struct {
+	surface   string // "ide" or "cli"
+	harness   int    // the agent harness: the bridge drops the session when it exits
+	tty       string
+	bundle    string
+	ancestors []int // harness first, then its parent, and so on
+}
+
+// resolveOrigin finds the agent harness and its terminal from the hook's parent.
+//
+// The harness is the hook's parent, unless Kiro's `sh -c` (or `cmd.exe /c` on Windows) stayed
+// in between. kiro-cli 3.x runs its agent as a detached node process with no terminal, below
+// the TUI (bun, then kiro-cli) that has one: the terminal is then taken from up to two
+// ancestors, only for that process, so IDE harnesses never pay for the extra lookups.
+func resolveOrigin(goos string, getenv func(string) string, ppid int, procs procTable) origin {
+	o := origin{harness: ppid}
+	p, ok := procs.lookup(ppid)
+	if ok && isShell(p.exe) && p.ppid > 1 {
+		o.harness = p.ppid
+		p, ok = procs.lookup(o.harness)
+	}
+	if ok {
+		o.tty = p.tty
+		if o.tty == "" && isKiroCliAgent(p.exe) {
+			parent := p.ppid
+			for i := 0; i < 2 && parent > 1; i++ {
+				q, found := procs.lookup(parent)
+				if !found {
+					break
+				}
+				if q.tty != "" {
+					o.tty = q.tty
+					break
+				}
+				parent = q.ppid
+			}
+		}
+	}
+
+	// IDE harnesses have no controlling terminal; kiro-cli has one (also inside Kiro's terminal).
+	o.surface = "cli"
+	switch goos {
+	case "darwin":
+		if getenv("__CFBundleIdentifier") == kiroBundle && o.tty == "" {
+			o.surface = "ide"
+		}
+		o.bundle = getenv("__CFBundleIdentifier")
+	default:
+		// No bundle IDs: the IDE's agent runs inside the Kiro app itself.
+		if ok && o.tty == "" && isKiroApp(p.exe) {
+			o.surface = "ide"
+		}
+		// kiro-cli in Kiro's integrated terminal belongs to that Kiro window.
+		if o.surface == "ide" || getenv("TERM_PROGRAM") == "kiro" {
+			o.bundle = kiroBundle
+		}
+	}
+
+	seen := map[int]bool{}
+	for pid := o.harness; pid > 1 && len(o.ancestors) < maxAncestors && !seen[pid]; {
+		seen[pid] = true
+		o.ancestors = append(o.ancestors, pid)
+		q, found := procs.lookup(pid)
+		if !found {
+			break
+		}
+		pid = q.ppid
+	}
+	return o
+}
+
+func (o origin) headers(getenv func(string) string) [][2]string {
+	termSession := getenv("ITERM_SESSION_ID")
+	if termSession == "" {
+		termSession = getenv("TERM_SESSION_ID")
+	}
+	if termSession == "" {
+		termSession = getenv("WT_SESSION") // Windows Terminal
+	}
+	ancestors := make([]string, len(o.ancestors))
+	for i, pid := range o.ancestors {
+		ancestors[i] = strconv.Itoa(pid)
+	}
+	pid := ""
+	if o.harness > 1 {
+		pid = strconv.Itoa(o.harness)
+	}
+	return [][2]string{
+		{"X-KD-Surface", o.surface},
+		{"X-KD-Bundle", o.bundle},
+		{"X-KD-Term", getenv("TERM_PROGRAM")},
+		{"X-KD-Term-Session", termSession},
+		{"X-KD-Tmux-Pane", getenv("TMUX_PANE")},
+		{"X-KD-Tty", o.tty},
+		{"X-KD-Pid", pid},
+		{"X-KD-Ancestors", strings.Join(ancestors, ",")},
+	}
+}
+
+// exeName is the lowercase file name of an executable path, without ".exe".
+func exeName(exe string) string {
+	exe = strings.ReplaceAll(exe, `\`, "/")
+	if i := strings.LastIndex(exe, "/"); i >= 0 {
+		exe = exe[i+1:]
+	}
+	return strings.TrimSuffix(strings.ToLower(exe), ".exe")
+}
+
+// isShell: Kiro starts hooks through `sh -c` (POSIX) or `cmd.exe /d /s /c` (Windows).
+func isShell(exe string) bool {
+	name := strings.TrimPrefix(exeName(exe), "-") // "-zsh": a login shell
+	return strings.HasSuffix(name, "sh") || name == "cmd"
+}
+
+// isKiroCliAgent: kiro-cli's detached agent lives in kiro-cli's own folder.
+func isKiroCliAgent(exe string) bool {
+	return strings.Contains(strings.ToLower(strings.ReplaceAll(exe, `\`, "/")), "/kiro-cli/")
+}
+
+// isKiroApp: the Kiro IDE's own executable, which runs the IDE's agent harness
+// (Kiro.exe on Windows; on Linux, to be confirmed: kiro).
+func isKiroApp(exe string) bool {
+	return exeName(exe) == "kiro"
+}

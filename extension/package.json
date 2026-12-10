@@ -2,7 +2,7 @@
   "name": "ki-deck-companion",
   "displayName": "ki-deck",
   "description": "Lets ki-deck observe and control supported settings of Kiro IDE sessions from a Stream Deck.",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "publisher": "sstreiner",
   "author": "sstreiner",
   "private": true,

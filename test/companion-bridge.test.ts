@@ -3,16 +3,17 @@
 // queue the gate uses, and decide()/lockdown settle it. The reply is what the companion then
 // answers Kiro with. The hub side (parsing, responding) is covered in companion.test.ts.
 
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Bridge, bridgePaths, LOCKDOWN_REASON } from "../src/bridge";
-import { Companions, type CompanionCommand } from "../src/bridge/companions";
+import { Companions, type CompanionCommand, type CompanionInfo } from "../src/bridge/companions";
 import { silentLogger } from "../src/bridge/logger";
+import { kiroWorkspaceKey } from "../src/bridge/paths";
 import type { RunResult } from "../src/bridge/system";
+import { parseUsage, UsageClient } from "../src/bridge/usage";
 import type { PermissionAsk } from "../src/companion/ask";
 import { BridgeLink } from "../src/companion/bridge-link";
 
@@ -29,6 +30,7 @@ const bridge = new Bridge({
   bins: {},
   isAlive: () => true,
   tickMs: 50, // prompt-only sessions leave on the tick after their prompt
+  platform: "darwin",
   run: async (cmd, args): Promise<RunResult> => {
     commands.push({ cmd, args });
     return { ok: true, stdout: "", stderr: "" };
@@ -124,6 +126,122 @@ afterAll(async () => {
   link.close();
   await bridge.stop();
   rmSync(home, { recursive: true, force: true });
+});
+
+/** What a Kiro window's agent returns for `_kiro/account/getUsage` (the same handler as kiro-cli's). */
+const GET_USAGE = {
+  success: true,
+  message: "Plan: KIRO PRO | 1 usage breakdowns",
+  data: {
+    planName: "KIRO PRO",
+    billingCycleReset: "2027-01-01",
+    overagesEnabled: false,
+    isEnterprise: false,
+    usageBreakdowns: [{ resourceType: "CREDIT", used: 250, limit: 1000, percentage: 25, overageCharges: 0, currency: "USD", hasLimit: true }],
+  },
+};
+
+/** A companion's command stream on `bridgeLink`, with the usage commands it received. */
+async function openWindow(bridgeLink: BridgeLink, hello: CompanionInfo) {
+  const received: CompanionCommand[] = [];
+  let opened = false;
+  const close = bridgeLink.commands(hello, { onOpen: () => void (opened = true), onCommand: (c) => void received.push(c), onClose: () => undefined });
+  await waitFor(() => (opened ? true : undefined));
+  let answered = 0;
+  /** Waits for the next usage command and posts `result` for it. */
+  const answer = async (result: { ok: boolean; result?: unknown; error?: string }) => {
+    const command = await waitFor(() => received.filter((c) => c.kind === "usage")[answered]);
+    answered++;
+    return bridgeLink.usageResult(hello.pid, (command as Extract<CompanionCommand, { kind: "usage" }>).requestId, result);
+  };
+  return { received, close, answer };
+}
+
+const healthOf = (socketPath: string) =>
+  new Promise<Record<string, unknown>>((resolve, reject) => {
+    request({ socketPath, path: "/v1/health" }, (res) => {
+      let body = "";
+      res.on("data", (d) => (body += d));
+      res.on("end", () => resolve(JSON.parse(body)));
+    })
+      .on("error", reject)
+      .end();
+  });
+
+describe("credits through a Kiro window", () => {
+  it("asks the newest window that can report usage, and the next one when it cannot", async () => {
+    const older = await openWindow(link, { pid: 6101, version: "0.9.0", folders: ["/Users/me/shop"], features: ["usage"] });
+    const old = await openWindow(link, { pid: 6102, version: "0.8.0", folders: ["/Users/me/shop"] }); // knows no usage command
+    const newest = await openWindow(link, { pid: 6103, version: "0.9.0", folders: ["/Users/me/garden"], features: ["usage"] });
+    await waitFor(() => (bridge.companions.list().length === 3 ? true : undefined));
+
+    const first = bridge.usage.refresh();
+    expect(await newest.answer({ ok: true, result: GET_USAGE })).toBe(true);
+    expect(await first).toBe(true);
+    expect(bridge.usage.state.snapshot).toMatchObject({ plan: "Pro", credits: { used: 250, limit: 1000, percent: 25 } });
+    expect((await healthOf(paths.socket)).usageSource).toBe("kiro");
+    expect(older.received).toEqual([]);
+
+    // Not signed in there: Kiro answers success false, so the older window is asked too.
+    const second = bridge.usage.refresh();
+    await newest.answer({ ok: true, result: { success: false, message: "Not logged in" } });
+    expect(await link.usageResult(6103, "usage-00000000-0000-0000-0000-000000000000", { ok: true })).toBe(false); // nothing pending under that ID
+    await older.answer({ ok: true, result: GET_USAGE });
+    expect(await second).toBe(true);
+    expect(old.received).toEqual([]);
+
+    // A window whose hub is down says so at once; with no other window and no kiro-cli, that is the error.
+    newest.close();
+    old.close();
+    await waitFor(() => (bridge.companions.list().length === 1 ? true : undefined));
+    const third = bridge.usage.refresh();
+    const command = await waitFor(() => older.received[1]);
+    expect(await link.usageResult(6103, (command as { requestId: string }).requestId, { ok: true, result: GET_USAGE })).toBe(false); // the wrong window
+    await link.usageResult(6101, (command as { requestId: string }).requestId, { ok: false, error: "Kiro agent hub is not connected" });
+    expect(await third).toBe(false);
+    expect(bridge.usage.state.error).toBe("Kiro agent hub is not connected");
+    expect(bridge.usage.state.snapshot?.plan).toBe("Pro"); // the last snapshot stays
+
+    older.close();
+    await waitFor(() => (bridge.companions.list().length === 0 ? true : undefined));
+    expect(await bridge.usage.refresh()).toBe(false);
+    expect(bridge.usage.state.error).toContain("open a Kiro window");
+  });
+
+  it("falls back to kiro-cli when no window can answer, and leaves it alone when one does", async () => {
+    const cliHome = mkdtempSync(join(tmpdir(), "sdk-usage-fallback-"));
+    const cliPaths = bridgePaths(cliHome);
+    writeFileSync(cliPaths.config, JSON.stringify({ notifications: { quietHours: "" } }));
+    const cliBridge = new Bridge({ version: "test", logger: silentLogger, paths: cliPaths, bins: { kiroCli: join(cliHome, "kiro-cli") }, isAlive: () => true, platform: "darwin" });
+    const kiroCli = vi.spyOn(UsageClient.prototype, "fetch").mockImplementation(async () => parseUsage({ ...GET_USAGE, data: { ...GET_USAGE.data, planName: "KIRO PRO MAX" } }));
+    const cliLink = new BridgeLink(cliPaths.socket);
+    await cliBridge.start();
+    try {
+      expect(await cliBridge.usage.refresh()).toBe(true); // no window at all
+      expect(kiroCli).toHaveBeenCalledTimes(1);
+      expect((await healthOf(cliPaths.socket)).usageSource).toBe("kiro-cli");
+
+      const win = await openWindow(cliLink, { pid: 7101, version: "0.9.0", folders: ["/Users/me/shop"], features: ["usage"] });
+      const viaWindow = cliBridge.usage.refresh();
+      await win.answer({ ok: true, result: GET_USAGE });
+      expect(await viaWindow).toBe(true);
+      expect(kiroCli).toHaveBeenCalledTimes(1); // the window answered, kiro-cli was not asked
+      expect(cliBridge.usage.state.snapshot?.plan).toBe("Pro");
+      expect((await healthOf(cliPaths.socket)).usageSource).toBe("kiro");
+
+      const fallback = cliBridge.usage.refresh();
+      await win.answer({ ok: false, error: "Kiro agent hub is not connected" });
+      expect(await fallback).toBe(true);
+      expect(kiroCli).toHaveBeenCalledTimes(2);
+      expect(cliBridge.usage.state.snapshot?.plan).toBe("Pro Max");
+      win.close();
+    } finally {
+      kiroCli.mockRestore();
+      cliLink.close();
+      await cliBridge.stop();
+      rmSync(cliHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("companion setting ownership", () => {
@@ -231,7 +349,7 @@ describe("companion asks through the bridge", () => {
     const sessionId = "sess_live-settings";
     mkdirSync(workspace, { recursive: true });
     const canonicalWorkspace = realpathSync(workspace);
-    const hash = createHash("sha256").update(canonicalWorkspace).digest("hex").slice(0, 16);
+    const hash = kiroWorkspaceKey(canonicalWorkspace);
     const sessionDir = join(kiroSessionsDir, hash, sessionId);
     mkdirSync(sessionDir, { recursive: true });
     const sessionJson = join(sessionDir, "session.json");
@@ -338,6 +456,13 @@ describe("companion asks through the bridge", () => {
     expect(bridge.settingsTarget()?.id).toBe("sess_ctx"); // CLI focus does not discard the IDE/deck settings target
     await waitFor(() => (lines.length === 2 ? true : undefined));
     expect(lines[1]).toEqual({ kind: "terminal", tty: "ttys009" });
+
+    // Windows has no ttys: the companion finds the terminal by its shell among kiro-cli's ancestors.
+    const CLI_ON_WINDOWS = { ...IDE, surface: "cli" as const, tty: "", pid: 888, ancestors: [888, 777, 666] };
+    bridge.registry.ingest({ hook_event_name: "UserPromptSubmit", session_id: "cli_2", cwd: "/Users/me/shop/web" }, CLI_ON_WINDOWS, Date.now());
+    expect(await bridge.focus("cli_2")).toBe(true);
+    await waitFor(() => (lines.length === 3 ? true : undefined));
+    expect(lines[2]).toEqual({ kind: "terminal", tty: "", pids: [888, 777, 666] });
 
     other();
     close();

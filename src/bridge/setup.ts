@@ -1,7 +1,7 @@
 // One-click setup for the packaged plugin (`npm run package` -> dist/*.streamDeckPlugin). The
 // package carries the Kiro side in the plugin's `setup/` folder: the installer, kd-hook, the
 // ki-deck command, the hook file, the default config and the companion extension. When
-// they are missing on this Mac, or older than the package's, the plugin offers to install them:
+// they are missing on this computer, or older than the package's, the plugin offers to install them:
 // once per package in a dialog when it starts, and on the Inbox key until it is done.
 //
 // Nothing changes without a click on "Set up". It then runs the same installer as the repo
@@ -14,10 +14,11 @@ import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { compareVersions, parseVersion } from "../companion/update";
+import { desktopOS, notification, parseAnswer, question, type DesktopOS } from "./desktop";
 import type { Logger } from "./logger";
-import type { RunResult } from "./system";
+import type { Executables, RunResult } from "./system";
 
 export type SetupNeed = "none" | "install" | "update";
 
@@ -36,36 +37,46 @@ export interface SetupOptions {
   node?: string;
   exec?: LongRunner;
   now?: () => Date;
+  /** Whose dialog and notification to use (desktop.ts); default this machine's. */
+  platform?: NodeJS.Platform;
+  /** The machine's architecture, to find the kd-hook built for it; default this process's. */
+  arch?: string;
+  /** Linux: zenity and notify-send, when installed. */
+  bins?: Executables;
 }
 
 const DIALOG_WAIT_S = 900;
 /**
- * How the installer's PATH line starts (`PATH_HINT_PREFIX` in scripts/install/core.mjs, which
- * test/setup.test.ts uses): printed when the command may not be on the user's PATH.
+ * How the installer's PATH line starts (`PATH_HINT_PREFIX` and `WINDOWS_PATH_HINT` in
+ * scripts/install/core.mjs, which test/setup.test.ts uses): printed when the command may not
+ * be on the user's PATH.
  */
 const PATH_HINT = 'export PATH="';
+const WINDOWS_PATH_HINT = "add this folder to your user PATH: ";
+
+/** kd-hook's file name, and the folder of the build for this machine (scripts/build-kd-hook.mjs). */
+export function kdHookName(os: DesktopOS): string {
+  return os === "win32" ? "kd-hook.exe" : "kd-hook";
+}
+
+export function goTarget(platform: NodeJS.Platform | DesktopOS, arch: string): string {
+  const goos = platform === "win32" ? "windows" : platform;
+  const goarch = arch === "x64" ? "amd64" : arch;
+  return `${goos}-${goarch}`;
+}
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 /** need() reads a few small files; cache it this long between redraws. */
 const NEED_CACHE_MS = 30_000;
 
-const DIALOG = `on run argv
-  try
-    set answer to display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Not now", (item 3 of argv)} cancel button 1 with icon note giving up after (item 4 of argv as integer)
-  on error number -128
-    return "Not now"
-  end try
-  if gave up of answer then return "later"
-  return button returned of answer
-end run`;
-
-const NOTIFY = `on run argv
-  display notification (item 2 of argv) with title (item 1 of argv)
-end run`;
-
 const execLong: LongRunner = (cmd, args, timeoutMs, env) =>
   new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, env, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
-      resolve({ ok: !err, stdout: String(stdout), stderr: err && !stderr ? err.message : String(stderr) }),
+    execFile(cmd, args, { timeout: timeoutMs, env, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) =>
+      resolve({
+        ok: !err,
+        stdout: String(stdout),
+        stderr: err && !stderr ? err.message : String(stderr),
+        ...(err && typeof err.code === "number" ? { code: err.code } : {}),
+      }),
     );
   });
 
@@ -96,8 +107,11 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
   private busy = false;
   private asking = false;
 
+  private readonly os: DesktopOS;
+
   constructor(private readonly options: SetupOptions) {
     super();
+    this.os = desktopOS(options.platform);
   }
 
   private get dir(): string {
@@ -124,7 +138,7 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
   }
 
   /**
-   * What the Kiro side on this Mac lacks compared with the package: `install` when kd-hook or the
+   * What the Kiro side on this computer lacks compared with the package: `install` when kd-hook or the
    * hook file is missing, `update` when one of them, the command or the companion is older.
    */
   need(): SetupNeed {
@@ -146,13 +160,16 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
   private compute(): SetupNeed {
     if (!this.packaged) return "none";
     const { base, home } = this.options;
-    const kdHook = join(base, "bin", "kd-hook");
+    const name = kdHookName(this.os);
+    const kdHook = join(base, "bin", name);
     const hookFile = join(home, ".kiro", "hooks", "ki-deck.json");
     if (!existsSync(kdHook) || !existsSync(hookFile)) return "install";
     const stamped = readText(join(base, "VERSION"));
     if (stamped) return parseVersion(this.version) && parseVersion(stamped) && compareVersions(this.version, stamped) > 0 ? "update" : "none";
+    // Installs from before the VERSION stamp (macOS only): compare what they installed.
+    const shippedHook = join(this.dir, "hooks", "bin", goTarget(this.os, this.options.arch ?? process.arch), name);
     const files: Array<[string, string]> = [
-      [join(this.dir, "hooks", "kd-hook"), kdHook],
+      [shippedHook, kdHook],
       [join(this.dir, "bin", "ki-deck"), join(base, "bin", "ki-deck")],
       [join(this.dir, "hooks", "ki-deck.json"), hookFile],
     ];
@@ -187,9 +204,9 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
       const update = need === "update";
       const button = update ? "Update" : "Set up";
       const text = update
-        ? `The Kiro side of ki-deck on this Mac is older than this plugin (${this.version}). Update it?\n\nThe installer backs up every file it replaces.`
+        ? `The Kiro side of ki-deck on this computer is older than this plugin (${this.version}). Update it?\n\nThe installer backs up every file it replaces.`
         : [
-            "ki-deck needs a one-time setup on this Mac:",
+            "ki-deck needs a one-time setup on this computer:",
             "",
             "• kd-hook and the ki-deck command in ~/.ki-deck",
             "• global Kiro hooks (~/.kiro/hooks/ki-deck.json): new Kiro sessions report to the deck",
@@ -198,11 +215,17 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
             "Nothing is gated: Kiro keeps asking exactly as before. Undo any time with: ki-deck uninstall",
           ].join("\n");
       const exec = this.options.exec ?? execLong;
-      const answer = await exec("/usr/bin/osascript", ["-e", DIALOG, "ki-deck", text, button, String(DIALOG_WAIT_S)], (DIALOG_WAIT_S + 30) * 1000, this.options.env);
-      const choice = answer.stdout.trim();
-      if (choice === button) {
+      const step = question("ki-deck", text, button, DIALOG_WAIT_S, this.os, this.options.bins?.zenity);
+      // No way to ask on this desktop (Linux without zenity): only a press on the Inbox key's
+      // Set up, which says what it does, installs.
+      const choice = step
+        ? parseAnswer(this.os, button, await exec(step.cmd, step.args, (DIALOG_WAIT_S + 30) * 1000, { ...this.options.env, ...step.env }))
+        : fromKey
+          ? "yes"
+          : "later";
+      if (choice === "yes") {
         await this.install().catch((err: unknown) => this.options.log.warn(`setup: ${err instanceof Error ? err.message : String(err)}`));
-      } else if (choice === "Not now") {
+      } else if (choice === "no") {
         try {
           writeFileSync(declined, `${this.version}\n`);
         } catch {
@@ -251,7 +274,8 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
       if (result.ok) {
         this.options.log.info(`setup: done (${logFile})`);
         // The installer prints the PATH line when the command may not be on the user's PATH.
-        const doctor = result.stdout.includes(PATH_HINT) ? `${this.shortPath(join(this.options.base, "bin", "ki-deck"))} doctor` : "ki-deck doctor";
+        const hinted = result.stdout.includes(PATH_HINT) || result.stdout.includes(WINDOWS_PATH_HINT);
+        const doctor = hinted ? `${this.shortPath(join(this.options.base, "bin", "ki-deck"))} doctor` : "ki-deck doctor";
         await this.notify("Kiro is set up for Stream Deck", `Start a new chat in Kiro and reload open Kiro windows once. Check with: ${doctor}`);
       } else {
         this.options.log.warn(`setup: the installer failed, see ${logFile}`);
@@ -265,14 +289,17 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
     }
   }
 
-  /** `path` with the home folder written as `~`. */
+  /** `path` with the home folder written as `~` (POSIX shells; Windows gets the full path). */
   private shortPath(path: string): string {
-    const home = this.options.home.replace(/\/+$/, "");
-    return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+    if (this.os === "win32") return path;
+    const home = this.options.home.replace(/[\\/]+$/, "");
+    return path.startsWith(`${home}${sep}`) || path.startsWith(`${home}/`) ? `~${path.slice(home.length).replace(/\\/g, "/")}` : path;
   }
 
   private async notify(title: string, message: string): Promise<void> {
+    const step = notification({ title, message }, this.os, this.options.bins?.notifySend);
+    if (!step) return;
     const exec = this.options.exec ?? execLong;
-    await exec("/usr/bin/osascript", ["-e", NOTIFY, title, message], 10_000, this.options.env);
+    await exec(step.cmd, step.args, 10_000, { ...this.options.env, ...step.env });
   }
 }

@@ -23,7 +23,7 @@ Every picture here is drawn by the plugin's own rendering code, so the keys on y
 
 ## 1. Install
 
-You need macOS 13 or later, the [Stream Deck app](https://www.elgato.com/downloads) 7.6 or later, and Kiro IDE or kiro-cli (or both).
+You need macOS 13 or later, or Windows 10 or 11, the [Stream Deck app](https://www.elgato.com/downloads) 7.6 or later, and Kiro IDE or kiro-cli (or both). On Windows, double-click the `.streamDeckPlugin` file (the `.pkg` is for macOS), or run `scripts\install.cmd` from the repository; the README's section 10.10 lists what differs there.
 
 **From the installer** (no Node.js needed): double-click `ki-deck-<version>.pkg` and click **Install**. It installs for your user only, so it asks for no administrator password. Stream Deck quits for a moment and starts again; the plugin then sets up the Kiro side by itself, without another dialog, and a notification says when it is done. Then Stream Deck asks, once per device, whether to install the Kiro profile: confirm. An update gives Kiro profiles you already have the new layouts by itself (backups in `~/.ki-deck/backups/`). Then do steps 2 and 3 below: a new chat in Kiro and a reload of open Kiro windows. If macOS says it cannot check the package for malicious software (an unsigned test build), open System Settings, Privacy & Security, and click **Open Anyway**.
 
@@ -273,7 +273,7 @@ A push says which workspace needs you and why ("Wants to run shell", "Finished a
 | Kiro's own approval prompt does not show on the deck, a press does not open the chat, or no CTX shows | That window still runs an older companion extension: reload it (Command Palette, "Developer: Reload Window"). `ki-deck doctor` lists such windows and counts the ones linked to the bridge, and from companion 0.3.0 on each window offers the reload itself after an update. A chat idle since the window loaded shows CTX after its next turn or a press on its key |
 | A kiro-cli session does not appear | `kiro-cli settings chat.agentEngine v3`, then start a new chat |
 | Model, Effort or Autonomy is blank or dim after selecting an IDE chat | Blank means Kiro's local session metadata was unavailable. Dim means read-only: install/reload companion 0.5.0, then press that chat's Session key again. `ki-deck doctor` shows the companion version. CLI sessions have no setting controls |
-| Credits say "unavailable" | kiro-cli must be installed and logged in (`kiro-cli login`); press the key to retry |
+| Credits say "unavailable" | Open a Kiro window and sign in there (the companion asks it; reload windows after an update), or install kiro-cli and log in (`kiro-cli login`); press the key to retry |
 | The phone shows nothing new | Open the Stream Deck Mobile app before running `ki-deck profiles` |
 | No push arrives | `ki-deck push` shows the setting (or why it is invalid); `ki-deck push test` sends one now. An approval is pushed only after it has waited `approvalDelaySeconds` (default 5 minutes) unanswered. With `awayMinutes`, nothing is pushed while you are at the Mac |
 | The Inbox key says "Set up" | The plugin came as a package and the Kiro side is not installed yet: press it, and click "Set up" in the dialog on the Mac |

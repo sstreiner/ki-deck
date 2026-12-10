@@ -1,8 +1,7 @@
-// Gate switches and the UNGATED alert end to end: the real hooks/kd-hook against a running
+// Gate switches and the UNGATED alert end to end: the real kd-hook against a running
 // bridge, with the `gated` file shared between them as in production.
 
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -10,8 +9,8 @@ import { Bridge, bridgePaths } from "../src/bridge";
 import { silentLogger } from "../src/bridge/logger";
 import type { RunResult } from "../src/bridge/system";
 import { ledgerFile } from "../src/bridge/today";
+import { runHook, type HookResult } from "./support/kd-hook";
 
-const KD_HOOK = join(import.meta.dirname, "..", "hooks", "kd-hook");
 const home = mkdtempSync(join(tmpdir(), "sdk-gates-"));
 const paths = bridgePaths(home);
 const commands: Array<{ cmd: string; args: string[] }> = [];
@@ -23,26 +22,18 @@ const bridge = new Bridge({
   bins: {},
   isAlive: () => true,
   tickMs: 50, // follows `ki-deck gate` (the gated file) quickly
+  platform: "darwin",
   run: async (cmd, args): Promise<RunResult> => {
     commands.push({ cmd, args });
     return { ok: true, stdout: "", stderr: "" };
   },
 });
 
-const ENV = { PATH: process.env.PATH ?? "", HOME: home, KI_DECK_HOME: home, __CFBundleIdentifier: "dev.kiro.desktop" };
 let n = 0;
 
 /** Runs kd-hook as Kiro would, with one event on stdin. */
-function hook(args: string[], event: object): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(KD_HOOK, args, { env: ENV });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(JSON.stringify(event));
-  });
+function hook(args: string[], event: object): Promise<HookResult> {
+  return runHook(home, args, event, { __CFBundleIdentifier: "dev.kiro.desktop" });
 }
 
 const call = (session: string, tool: string, input: object) => ({ session_id: session, cwd: "/Users/me/shop", tool_name: tool, tool_input: input });
@@ -66,7 +57,6 @@ const ledger = () =>
     .map((l) => JSON.parse(l) as { event: string; session: string; tool?: string; decision?: string; by?: string });
 
 beforeAll(async () => {
-  mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
   writeFileSync(paths.config, JSON.stringify({ notifications: { quietHours: "" } }));
   await bridge.start();
 });
@@ -87,7 +77,7 @@ describe("gate switches", () => {
     await bridge.setGate("mcp", true);
     await bridge.setGate("shell", true);
     expect(readFileSync(paths.gated, "utf8")).toBe("shell\nmcp\n"); // the CLI's order
-    expect(statSync(paths.gated).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(paths.gated).mode & 0o777).toBe(0o600); // Windows: the profile's ACL
     expect(bridge.isGated("shell")).toBe(true);
     expect(bridge.isGated("write")).toBe(false);
 

@@ -17,6 +17,10 @@
     {
       "Platform": "mac",
       "MinimumVersion": "13"
+    },
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
     }
   ],
   "Nodejs": {
@@ -25,6 +29,9 @@
   "ApplicationsToMonitor": {
     "mac": [
       "dev.kiro.desktop"
+    ],
+    "windows": [
+      "Kiro.exe"
     ]
   },
   "Actions": [

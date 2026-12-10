@@ -1,6 +1,6 @@
 # ki-deck
 
-Track and steer every Kiro session on your Mac from an Elgato Stream Deck, the Stream Deck Mobile app, or Virtual Stream Deck.
+Track and steer every Kiro session on your Mac or Windows PC from an Elgato Stream Deck, the Stream Deck Mobile app, or Virtual Stream Deck.
 
 <p align="center">
   <a href="docs/HANDBOOK.md"><img src="docs/handbook/img/devices/kiro-plus/main.svg" alt="The Kiro profile on a Stream Deck +: session keys, the Inbox, Allow, Deny, Stop and Lockdown, with session, model, effort and credits dials below" width="600"></a>
@@ -25,11 +25,12 @@ ki-deck is an independent project, not affiliated with or endorsed by Amazon or 
 
 | Requirement | Version | Needed for |
 |---|---|---|
-| macOS | 13 or later | Everything |
+| macOS, or Windows | macOS 13 or later; Windows 10 or 11 | Everything. Windows support is new: [10.10](#1010-windows) says what is verified there |
 | [Stream Deck app](https://www.elgato.com/downloads) | 7.6 or later | Running the plugin (7.6 brought the Neo infobar, which the plugin uses) |
 | A Stream Deck device, or the Stream Deck Mobile app | Mobile 2.0 or later, on iOS 15+ or Android 9+ | The keys. Virtual Stream Deck also works, but needs a physical device to unlock |
 | Kiro IDE, kiro-cli, or both | IDE 1.4 or later, CLI 3.x on the V3 engine | The sessions being tracked. `kiro-cli` 3.0 chats on its V2 engine by default, which ignores global hooks: run `kiro-cli settings chat.agentEngine v3` once (`doctor` checks this) |
-| `curl` and `shasum` | Ship with macOS | Hook client and the `ki-deck` command |
+| `curl` and `shasum` | Ship with macOS | The `ki-deck` command on macOS |
+| [Go](https://go.dev/dl/) | `native/kd-hook/go.mod` pins the version; Go fetches it | Building kd-hook, the hook client, from the repository (`npm run build` does it). Not needed for the packaged `.streamDeckPlugin`, which carries kd-hook for every OS |
 | Node.js and npm | Node 24 or later | `scripts/install.sh` from the repository: it runs the installer and builds the plugin (`--skip-plugin` builds nothing, but still runs on Node). Not needed for the packaged `.streamDeckPlugin`; Stream Deck runs the plugin and its setup on its own bundled Node 24 |
 | Kiro's `kiro` command | Optional: Kiro, Command Palette, "Shell Command: Install 'kiro' command in PATH" | Installing the companion extension (Kiro's own prompts, context use, chat focus). Without the command, the installer uses the same launcher inside `Kiro.app` |
 | `terminal-notifier` | Optional: `brew install terminal-notifier` | Notifications that focus the right window when clicked |
@@ -120,7 +121,7 @@ Requested:
 
 Added by this design (details in [5.8](#58-additions-beyond-the-original-list)): a lockdown key, waiting-on-you timers, stuck detection, context and compaction signals, spec task progress, a credit budget guard, MCP health, launchers, a presentation mode that hides sensitive text, an approval audit trail, and accessible key design.
 
-Not in scope for v1: Kiro Web and cloud sessions (see open question 12), Windows, approving over the internet.
+Not in scope for v1: Kiro Web and cloud sessions (see open question 12), Linux (planned: kd-hook and the transport already build for it), approving over the internet.
 
 ## 2. What Kiro exposes
 
@@ -151,9 +152,9 @@ flowchart LR
   subgraph SDA["Stream Deck app"]
     P["Plugin process: actions + bridge"]
   end
-  K1 -->|"HTTP over Unix socket"| P
-  K2 -->|"HTTP over Unix socket"| P
-  X <-->|"WebSocket over Unix socket"| P
+  K1 -->|"HTTP over a Unix socket (named pipe on Windows)"| P
+  K2 -->|"HTTP over a Unix socket (named pipe on Windows)"| P
+  X <-->|"HTTP and a held-open command stream, same socket"| P
   P -->|"spawns (optional)"| A["kiro-cli acp --agent-engine=v3"]
   P -->|"open, osascript, tmux"| F["Window focus, notifications"]
   SDA --> HW["Stream Deck hardware"]
@@ -163,10 +164,10 @@ flowchart LR
 
 Components:
 
-1. `kd-hook`: a small POSIX `sh` + `curl` script that every Kiro hook calls. Observer calls return at once and print nothing. Gate calls wait for your decision.
-2. Bridge: a TypeScript module inside the Stream Deck plugin's Node.js process, with no Stream Deck dependency of its own (`src/bridge/`). **Built:** session registry, attention (Inbox), approval queue, event ledger, focus, notifier with optional push, config with live reload, usage monitor, activity report, ACP host for deck sessions, one-click setup for the packaged plugin. It serves HTTP on `~/.ki-deck/run/bridge.sock` (mode `0600`): `POST /v1/hook` for kd-hook; `POST /v1/companion/ask` (native prompts), `POST /v1/companion/context` (context use) and `POST /v1/companion/connect` (a held-open command stream per Kiro window, one JSON line per command) for the companion; `GET /v1/deck` and `POST /v1/deck/<command>` for `ki-deck deck`; `POST /v1/report` and `POST /v1/push/test` for `ki-deck report` and `push test`; and `GET /v1/health` and `GET /v1/sessions` for `doctor` and debugging.
+1. `kd-hook`: a small Go program (`native/kd-hook`, one source for macOS, Windows and Linux) that every Kiro hook calls. Observer calls return at once and print nothing. Gate calls wait for your decision.
+2. Bridge: a TypeScript module inside the Stream Deck plugin's Node.js process, with no Stream Deck dependency of its own (`src/bridge/`). **Built:** session registry, attention (Inbox), approval queue, event ledger, focus, notifier with optional push, config with live reload, usage monitor, activity report, ACP host for deck sessions, one-click setup for the packaged plugin. It serves HTTP on `~/.ki-deck/run/bridge.sock` (mode `0600`), on Windows on the named pipe `\\.\pipe\ki-deck-<hash of the ki-deck folder>` (`src/bridge/endpoint.ts`): `POST /v1/hook` for kd-hook; `POST /v1/companion/ask` (native prompts), `POST /v1/companion/context` (context use) and `POST /v1/companion/connect` (a held-open command stream per Kiro window, one JSON line per command) for the companion; `GET /v1/deck` and `POST /v1/deck/<command>` for `ki-deck deck`; `POST /v1/report` and `POST /v1/push/test` for `ki-deck report` and `push test`; and `GET /v1/health` and `GET /v1/sessions` for `doctor` and debugging.
 3. Stream Deck actions: keys, dials and the Neo infobar. One plugin serves hardware, Mobile and Virtual Stream Deck, because all of them run plugins on the Mac.
-4. Kiro companion extension (optional, `extension/`): every IDE window runs its own extension host. **Built:** it connects to the window's agent hub as an observer, hands Kiro's own approval prompts to the bridge so the deck answers them, reports how full each chat's context window is, and shows the chat (or the integrated terminal) of a pressed Session key (7.4). Planned: allow-listed steering commands.
+4. Kiro companion extension (optional, `extension/`): every IDE window runs its own extension host. **Built:** it connects to the window's agent hub as an observer, hands Kiro's own approval prompts to the bridge so the deck answers them, reports how full each chat's context window is, shows the chat (or the integrated terminal) of a pressed Session key, and reads the account's credits from the window's agent, so the Usage key needs no kiro-cli (7.4, 5.7). Planned: allow-listed steering commands.
 5. ACP host (optional): starts and owns deck sessions, headless Kiro sessions the deck controls completely (5.9). **Built** (M4): `src/bridge/deck.ts` runs one `kiro-cli acp --agent-engine=v3` for all deck sessions over the ACP client in `src/bridge/acp.ts`, which the Usage key also uses (5.7).
 
 ### Design decisions
@@ -175,8 +176,8 @@ Components:
 |---|---|---|---|
 | Primary integration | Hooks | Same mechanism in IDE and CLI, documented, sturdier than UI automation | Kiro ships an API for attaching to running sessions |
 | Where the bridge runs | Inside the plugin process | One process, lifecycle owned by Stream Deck, Node.js already there. If Stream Deck is closed, gates fall back to Kiro's own prompts | You want tracking while Stream Deck is closed, or a second UI (menu bar app): move it to a `launchd` agent |
-| Transport | Unix domain socket, `0600` | No TCP port and no token to leak; file permissions are the authentication | Never, for a single-user local tool |
-| Hook client | `sh` + `curl` | Runs on every tool call, so it must start fast and have no dependencies | n/a |
+| Transport | Unix domain socket, `0600`; a named pipe on Windows | No TCP port and no token to leak. File permissions are the authentication on macOS; on Windows the pipe's default ACL keeps other users from writing to it, and kd-hook only trusts a pipe server that runs as its own user. Node treats both the same way, so only the address differs | Never, for a single-user local tool |
+| Hook client | A Go program (`sh` + `curl` until 0.14) | Runs on every tool call, so it must start fast and have no dependencies. One source for every OS, no `ps` or `curl` to start, and it checks the bridge's user (peer credentials, the pipe server's SID) before it trusts a gate's answer | n/a |
 | Failure behavior | Fall back to Kiro's native prompt, never to allow | A deck outage must not widen permissions | n/a |
 | Event storage | Append-only JSONL plus daily rollups | Small volume, easy to inspect, no native modules in the plugin | Reports get slow: switch to SQLite |
 
@@ -471,12 +472,18 @@ Lockdown is the panic button: one key (or `ki-deck lockdown on`), every session.
 
 **Built:** the Usage key (`src/actions/usage.ts`, `src/bridge/usage.ts`, `src/bridge/acp.ts`, `src/bridge/today.ts`). It has two views, set by the `view` setting:
 
-- `credits` (default): credits used this billing cycle as a percentage and a bar (green, amber from 70 %, red from 90 %), used of limit ("2,866 / 5,000"), the plan, and the reset date, or overage charges once there are any. "old" replaces the plan when the numbers are more than two refresh intervals old; "unavailable" with "press to retry" when kiro-cli could not answer.
+- `credits` (default): credits used this billing cycle as a percentage and a bar (green, amber from 70 %, red from 90 %), used of limit ("2,866 / 5,000"), the plan, and the reset date, or overage charges once there are any. "old" replaces the plan when the numbers are more than two refresh intervals old; "unavailable" with "press to retry" when neither a Kiro window nor kiro-cli could answer.
 - `today`: from today's ledger file, turns, tool calls, time the agents spent working, and how many approvals you allowed and denied.
 
-A press on a Credits key refreshes it; a press on a Today key opens the activity report (below). How credits are read: the bridge starts `kiro-cli acp --agent-engine=v3`, sends `initialize`, then `_kiro/account/getUsage`. No session is created, so this spends no credits and fires no hooks. kiro-cli owns the login, and the plugin never sees a token.
+A press on a Credits key refreshes it; a press on a Today key opens the activity report (below). How credits are read: one request, `_kiro/account/getUsage`, to a Kiro agent. No session is created, so this spends no credits and fires no hooks. The agent owns the login, and the plugin never sees a token. The bridge asks the first of these that answers:
 
-How often, measured on this Mac:
+1. A running deck session (5.9): its kiro-cli is open anyway.
+2. An open Kiro IDE window, through the companion (companion 0.9.0 or later). The window's own agent runs the same handler as kiro-cli, with the window's login, so nothing is started. The newest window is asked first; one that cannot answer (not signed in, its agent hub not up yet, no answer in 12 s) passes to the next.
+3. kiro-cli, started for it: `kiro-cli acp --agent-engine=v3`, `initialize`, then the same request.
+
+So kiro-cli is optional for credits: without it, they show while a Kiro window is open. `/v1/health` names who answered last (`usageSource`: `deck`, `kiro` or `kiro-cli`). If the IDE and kiro-cli are signed in to different accounts, the key shows the IDE's while a window is open.
+
+What kiro-cli costs when it has to answer, measured on this Mac:
 
 | | Cost | When |
 |---|---|---|
@@ -496,7 +503,7 @@ Kiro's service updates the numbers within seconds: credits used by this session 
 Sources:
 
 - Local event ledger from hooks, all surfaces (built, above).
-- Account credits: ACP `_kiro/account/getUsage` over a `kiro-cli acp` connection, with no model call (built, above). Parsing `kiro-cli chat --no-interactive "/usage"` was rejected, because CLI V3 can treat that as a prompt, and so were private service endpoints.
+- Account credits: ACP `_kiro/account/getUsage`, asked of a Kiro window's agent through the companion, else over a `kiro-cli acp` connection, with no model call (built, above). Rejected for the IDE: Kiro's internal command `kiro.usageLimits.getUsageLimits` (another result format), reading Kiro's login token and calling the service directly, and Kiro's cached usage in its settings database. Parsing `kiro-cli chat --no-interactive "/usage"` was rejected, because CLI V3 can treat that as a prompt, and so were private service endpoints.
 - Per-turn metering and context usage: ACP `session_info_update` (`turn_completion`, `context_usage`) for deck sessions; context usage for IDE chats through the companion (`_kiro/session/context`, 7.4).
 - Enterprise: the Kiro console dashboards and per-user activity reports.
 
@@ -621,9 +628,9 @@ Notes:
 - `SessionEnd` is left out for now because only CLI V3 has it and the IDE may reject the file. CLI sessions leave the deck when kiro-cli exits instead (the bridge watches the harness process).
 - Global hooks in `~/.kiro/hooks/` reach Kiro IDE sessions (confirmed on Kiro IDE 1.4.121 with `ki-deck doctor`), so no per-workspace copy is needed. Kiro CLI V3 documents the same location. `ki-deck doctor` shows whether each surface has called the hooks yet.
 
-### 7.2 Hook client: [`hooks/kd-hook`](hooks/kd-hook)
+### 7.2 Hook client: [`native/kd-hook`](native/kd-hook)
 
-POSIX `sh` plus `curl`, installed as `~/.ki-deck/bin/kd-hook`.
+A Go program with nothing to install at run time (`golang.org/x/sys` at build time only), installed as `~/.ki-deck/bin/kd-hook`, on Windows as `kd-hook.exe`. `npm run build` builds it for this machine into `hooks/bin/<os>-<arch>/`, `npm run package` for macOS, Windows and Linux on Intel and ARM. Until 0.14 it was a POSIX `sh` script with `curl`; the contract below stayed the same.
 
 | Call | Behavior |
 |---|---|
@@ -634,7 +641,9 @@ POSIX `sh` plus `curl`, installed as `~/.ki-deck/bin/kd-hook`.
 
 Each request carries the surface, bundle ID, terminal program, terminal session, tmux pane, tty and harness PID as `X-KD-*` headers, which the bridge uses to focus the right window and to notice when a session's process ends. The harness is `kd-hook`'s parent, or its grandparent when Kiro's `sh -c` stays in between. kiro-cli 3.x runs its agent as a detached process without a terminal below its TUI, so for that process `kd-hook` takes the tty from up to two ancestors (the TUI and `kiro-cli`); IDE harnesses skip this. Without the plugin running, observers only update a marker file and gated calls go to Kiro's prompt, so the hooks are safe to install on their own.
 
-Kiro runs a tool call's hooks one after another and waits for each, so `kd-hook` sits on the agent's critical path. It uses shell builtins wherever it can. It forks only `ps` (once, or twice when Kiro's `sh -c` sits in between) and `curl`, and none at all for a category that is not gated. Measured per call, including the roughly 45 ms any hook costs Kiro to start a shell: `observe` 65 ms (was 85 to 110 ms), `gate` for a category that is not gated 34 ms (was 61 to 64 ms). A shell call, which runs both, now waits about 100 ms on hooks instead of about 160 ms.
+Kiro runs a tool call's hooks one after another and waits for each, so `kd-hook` sits on the agent's critical path. It starts no other process: it reads its ancestors with `sysctl` (macOS), `/proc` (Linux) or a process snapshot (Windows), and a category that is not gated costs one file read. It also sends `X-KD-Ancestors` (the harness and up to seven of its ancestors), which the companion uses to find the integrated terminal kiro-cli runs in, on every OS. Kiro starts hooks through `sh -c`, on Windows through `cmd.exe /d /s /c`; kd-hook skips either to find the harness. On Windows the IDE's harness is `Kiro.exe` itself, which is how kd-hook tells an IDE chat from kiro-cli there (macOS uses the bundle ID and the tty, as before).
+
+Measured on a Windows Server 2022 VM, through `cmd /c` as Kiro starts it: `cmd` alone 36 ms, `kd-hook gate` for a category that is not gated 103 ms, `observe` without a running bridge 133 ms. The sh script measured 34 ms and 65 ms on a Mac; the Go client has not been timed on a Mac yet. A test build (`go build -tags kdtest`) reads a fake process table from `KD_HOOK_TEST_PROCS`, so the end-to-end tests stage kiro-cli's process tree on any OS; release builds never read it.
 
 ### 7.3 Bridge configuration: [`config/config.default.json`](config/config.default.json)
 
@@ -682,6 +691,8 @@ A small Kiro extension (`extension/`, built from `src/companion/`, installed by 
 **Context use (Built, 0.4.0).** Kiro pushes a chat's context usage only to clients subscribed to that chat, and the hub subscribes any client that sends a request naming the chat (read from `MultiplexStream` in `kiro.kiro-agent`). So the observer connection never asks; instead `src/companion/context.ts` opens a short-lived second connection, sends `_kiro/session/context { sessionId, subcommand: "show" }` (read-only, the same as `/context show`) for the chats that are due, and closes it, which ends those subscriptions. The share in use is the sum of the result's breakdown (context files, tools, session files, memory, responses, prompts), which Kiro reconciles with what the model last reported. A chat is asked 1.5 s after its roster status changes (a turn starts or ends) and every 30 s while it works, never while it waits on you (no model call can change it then), and only while a bridge listens. The value goes to the bridge with `POST /v1/companion/context`, only when it changed.
 
 **Focus (Built, 0.4.0).** Each companion holds `POST /v1/companion/connect` open with its pid, version and workspace folders; the bridge writes commands to it, one JSON line each. Only two exist: `focus` (run `kiroAgent.viewSession(sessionId)`) and `terminal` (show the integrated terminal on a tty); anything else is ignored. The stream reconnects 5 s after the bridge restarts and then reports every chat's context again; it reopens when the window's folders change.
+
+**Credits (Built, companion 0.9.0).** The hello also lists `features: ["usage"]`, and the bridge then sends `{ kind: "usage", requestId }` when the Usage key needs fresh numbers (5.7). The companion sends `_kiro/account/getUsage` on its observer connection and posts Kiro's answer unchanged to `POST /v1/companion/usage-result`, where the bridge reads it as it reads kiro-cli's. The window's agent (`kiro.kiro-agent`, Kiro 1.7.2) handles that method with the same code kiro-cli runs, routes it as local (no session, so the hub subscribes the observer to nothing), and asks Kiro's service with the window's login. Companions without the feature are never asked; a failure always comes back as a result, so the bridge moves on to the next window or kiro-cli at once.
 
 **Planned.** Steering through an allow-list of window commands (`kiroAgent.sessions.sendPrompt(sessionId, text)` for canned prompts, `focusChatInput`, `newSession`). All are undocumented (found in `kiro.kiro-agent`); re-check them on every Kiro update. There is no autonomy or model control here on purpose: the IDE keeps both as one saved preference another extension cannot change (section 13, questions 9 and 10).
 
@@ -747,7 +758,7 @@ The manifest is [`net.streiner.ki-deck.sdPlugin/manifest.json`](net.streiner.ki-
 - The companion extension runs only two commands from the bridge (`focus`: Kiro's `viewSession`; `terminal`: show the terminal on a `ttysNNN`), ignores anything else, and reads context use with Kiro's read-only `/context show` request over a short-lived connection.
 - AppleScript and shell calls receive values as arguments (`execFile`, `on run argv`), never through string interpolation.
 - Tool inputs can contain secrets. Keys show truncated, redacted summaries (common token patterns masked), presentation mode hides all text, and the ledger stores hashes unless `ledger.storeRaw` is set.
-- The plugin itself sends nothing over the network except the optional push provider, off by default (5.2): HTTPS only, no redirects, the workspace name (hidden in presentation mode) and the category, never code, commands or file names. Its token sits in `config.json` (`600`) and is never logged or shown by `doctor`. The activity report (5.7) is a local file with no scripts and no external resources. The Usage key starts `kiro-cli acp`, and kiro-cli asks Kiro's service for the account's usage with its own login. The plugin never reads or stores a Kiro token; it gets back plan, credits and reset date.
+- The plugin itself sends nothing over the network except the optional push provider, off by default (5.2): HTTPS only, no redirects, the workspace name (hidden in presentation mode) and the category, never code, commands or file names. Its token sits in `config.json` (`600`) and is never logged or shown by `doctor`. The activity report (5.7) is a local file with no scripts and no external resources. For the Usage key, a Kiro window's agent (through the companion) or `kiro-cli acp` asks Kiro's service for the account's usage with its own login. The plugin never reads or stores a Kiro token; it gets back plan, credits and reset date.
 - Deck sessions (5.9) run Kiro agents under your account, started by anything that can reach the socket, which means only your user. They start Supervised, so files and commands wait for Allow; in Autopilot they run tools on their own within Kiro's permission rules, with no hook or gate in front (kiro-cli runs no hooks for them). Lockdown stops them. Their transcripts (`~/.ki-deck/deck/`, mode `600`) contain prompts and replies in full; delete them when you no longer need them.
 - macOS will ask for Automation and Accessibility permissions for Stream Deck. Grant only what the focus adapters you use need.
 - Dependencies are pinned, and `npm ci` reports no vulnerabilities. One transitive package is pinned through `overrides` in `package.json`: `ws` 8.23.1, which `@elgato/streamdeck` bundles into `plugin.js`. Elgato asks for `ws ^8.19.0`, a range that still admits versions with a memory-exhaustion advisory (GHSA-37g9-w4hg-h9qr, fixed in 8.23.0). Drop the override once Elgato requires 8.23.0 or later.
@@ -769,7 +780,7 @@ Everything that can be scripted is: one command installs and checks the Kiro sid
 | Keys, profiles, Mobile pairing | No (Stream Deck app only) | Drag actions or accept the bundled profile; pair the phone |
 | Automation and Accessibility permissions | No (macOS only) | Click Allow when asked |
 
-Prerequisites, the install commands and the installer options are at the [top of this README](#prerequisites).
+Prerequisites, the install commands and the installer options are at the [top of this README](#prerequisites). Windows differs in a few places: [10.10](#1010-windows).
 
 ### 10.1 What the installer does
 
@@ -920,6 +931,25 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 - GitHub access goes through `gh`. It uses `GH_TOKEN` when set, otherwise the `gh` account named like the repository's owner (logged in with `gh auth login`; it does not have to be the active one), otherwise the active account.
 - A local build uses `make.local`, so with the Developer ID identities and a notary profile there (10.8) the release is signed and notarized. Unsigned, the first open needs "Open Anyway", and the notes say so unless the tag's message already does.
 - The workflow only runs by hand for now (Actions > Release > Run workflow): with the tag empty it builds the chosen branch and keeps the files on the run, with a tag it publishes that tag. Releasing on every pushed tag is commented out at the top of the workflow. Standard GitHub-hosted runners are free in public repositories; in a private one, a macOS minute uses ten of the free plan's monthly minutes.
+- A release is still built on macOS: the `.pkg` and the signing of the macOS kd-hook builds need it. The same `.streamDeckPlugin` installs on Windows. `npm run package` also runs on Windows (for testing), but leaves the macOS builds of kd-hook unsigned.
+
+### 10.10 Windows
+
+**Built** (0.14). The plugin, the bridge, kd-hook, the companion, the installer and the command run on Windows 10 and 11; the manifest lists Windows, and one `.streamDeckPlugin` serves both systems. What differs:
+
+| | macOS | Windows |
+|---|---|---|
+| Install from the repository | `scripts/install.sh` | `scripts\install.cmd` (Node 24 and Go on the PATH) |
+| Bridge address | `~/.ki-deck/run/bridge.sock` | `\\.\pipe\ki-deck-<hash>`; the other files are in `%USERPROFILE%\.ki-deck`, as in 10.5 |
+| Hook commands | `"$HOME/.ki-deck/bin/kd-hook" …` through `sh -c` | `"%USERPROFILE%\.ki-deck\bin\kd-hook.exe" …` through `cmd.exe`; the installer writes this hook file |
+| The `ki-deck` command | `bin/ki-deck` (sh), linked into a folder on the PATH | `ki-deck.cmd` and `ki-deck.mjs` in `%USERPROFILE%\.ki-deck\bin`, which the installer adds to the user PATH (`HKCU\Environment`; new terminals see it). It runs on the Node on the PATH, else Stream Deck's (the plugin notes it in `run\node-path`), else `Kiro.exe` as Node |
+| Focus | `open -b dev.kiro.desktop <folder>`, AppleScript for iTerm2 and Terminal, tmux | `Kiro.exe <folder>` hands the folder to the running Kiro; the companion then shows the chat, or the integrated terminal kiro-cli runs in (found by process ancestry). Windows Terminal tabs cannot be raised |
+| Notifications, setup question | terminal-notifier or AppleScript | A toast and a Yes/No popup (No is the default), both through Windows PowerShell with the text in environment variables |
+| Away time for push | `ioreg` | `GetLastInputInfo` |
+| Stopping kiro-cli | SIGTERM | `taskkill /T`, so its agent process goes too |
+| Kiro's workspace key (IDE settings, `ki-deck permissions`) | sha256 of the real path | sha256 of the path with `/` and in lowercase |
+
+Checked on Windows Server 2022 with Kiro IDE 1.7.2, Stream Deck 8.0 and a Stream Deck MK.2: the build, the package, Elgato's validation and every test (the bridge on a named pipe with the real kd-hook, through `cmd.exe` as Kiro starts it; the installer with a fake platform, and replacing a running `kd-hook.exe`; the command through `ki-deck.cmd`, also with only `Kiro.exe` as Node), a real install (the plugin in the running Stream Deck, Kiro calling the global hooks, the companion linking its window), `ki-deck uninstall --purge`, which deletes the running `ki-deck.cmd` and still exits cleanly, and the toast, popup and idle time live. `ki-deck profiles --replace` is checked against the bundled layouts in a temporary folder, not yet with a real Stream Deck restart. Not tried yet: whether `Kiro.exe <folder>` raises a window from a background process (Windows may only flash it in the taskbar), kiro-cli on Windows and Windows on ARM.
 
 ## 11. Repository layout
 
@@ -928,17 +958,22 @@ ki-deck/
 ├── README.md
 ├── LICENSE                               MIT
 ├── .github/                              scripts/release.sh builds a tag and publishes its release (make publish);
-│                                         workflows/release.yml runs it on GitHub, by hand for now (10.9)
+│                                         workflows/release.yml runs it on GitHub, by hand for now (10.9); workflows/test.yml tests on macOS and Windows
 ├── docs/HANDBOOK.md                      the user handbook; docs/handbook/img/ holds its generated pictures
-├── bin/ki-deck                   CLI: doctor, status, gate, lockdown, permissions, profiles [--replace], test, config, uninstall, deck
+├── bin/ki-deck                   CLI (macOS, sh): doctor, status, gate, lockdown, permissions, profiles [--replace], test, config, uninstall, deck
+├── bin/ki-deck.mjs, ki-deck.cmd  the same CLI in Node, which Windows uses (ki-deck.cmd finds a Node: PATH, Stream Deck's, Kiro's)
+├── native/kd-hook/                       hook client (Go): contract, bridge address, HTTP, process ancestry per OS, peer checks
 ├── hooks/
-│   ├── kd-hook                           hook client (sh + curl)
-│   └── ki-deck.json              global Kiro hook definitions
+│   ├── bin/<os>-<arch>/kd-hook[.exe]     kd-hook builds (generated)
+│   └── ki-deck.json              global Kiro hook definitions (the installer writes Windows' own from it)
 ├── config/config.default.json            default preferences
 ├── scripts/
 │   ├── install.sh                        macOS entry: finds Node, runs install.mjs
 │   ├── install.mjs                       the installer (also run by a package's setup, on Stream Deck's Node)
-│   ├── install/                          core.mjs (the steps), macos.mjs (what differs per OS)
+│   ├── install.cmd                       Windows entry: runs install.mjs with the Node on the PATH
+│   ├── install/                          core.mjs (the steps), macos.mjs and windows.mjs (what differs per OS), spawn.mjs (.cmd files on Windows)
+│   ├── build-kd-hook.mjs                 builds kd-hook (npm run kd-hook; --all for the package)
+│   ├── lib/zip.mjs                       zip writer and reader for profiles and the .vsix (no /usr/bin/zip)
 │   ├── uninstall.sh                      same as `ki-deck uninstall`
 │   ├── make-icons.mjs                    writes the plugin's images (run by `npm run build`)
 │   ├── build-profiles.mjs                builds bundled profiles from profiles/layouts.mjs
@@ -988,9 +1023,10 @@ ki-deck/
 | `make publish` | Build the tag `v<version>` in a clean worktree and publish it as a GitHub release (10.9) |
 | `make version V=0.11.0` | Set the version in `package.json`, `package-lock.json` and the manifest (`0.11.0.0`). The companion keeps its own (`extension/package.json`): bump it only when `src/companion/` changes, because every Kiro window offers a reload for a new companion |
 | `make clean` | Remove `dist/` and `build/` (the linked plugin's own build stays) |
-| `npm test` | Unit tests, plus `hooks/kd-hook` against a real bridge on a temporary socket |
+| `npm test` | Unit tests, plus kd-hook (a test build, made once per run by `test/global-setup.ts`; needs Go) against a real bridge on a temporary socket, or a named pipe on Windows |
+| `npm run kd-hook` | Build kd-hook for this machine into `hooks/bin/<os>-<arch>/` (part of `npm run build`); `node scripts/build-kd-hook.mjs --all` builds every target (part of `npm run package`) |
 | `npm run typecheck` | TypeScript check of `src/`, `test/` and the installer (`scripts/install*`, JavaScript with JSDoc types) |
-| `npm run build` | Images and profiles, then the plugin bundle in `net.streiner.ki-deck.sdPlugin/bin/` and the companion bundle in `extension/dist/` |
+| `npm run build` | Images and profiles, kd-hook for this machine, then the plugin bundle in `net.streiner.ki-deck.sdPlugin/bin/` and the companion bundle in `extension/dist/`. Runs on macOS and Windows |
 | `npm run companion` | Pack the Kiro companion extension into `extension/*.vsix` (after `npm run build`); install with `kiro --install-extension extension/*.vsix --force`, then reload the Kiro window |
 | `npm run handbook` | Draw the handbook's pictures (`docs/handbook/img/`) with the plugin's own renderers: every key state, dial and infobar, and every device page. Commit them with the layout or design change |
 | `npm run handbook:pdf` | Print `docs/HANDBOOK.md` to `dist/HANDBOOK.pdf` (and `dist/HANDBOOK.html`): Markdown to HTML with `marked`, pictures inlined, an A4 print stylesheet, printed by the first headless Chromium found (`$CHROME`, Google Chrome, Chromium, Edge, Brave, or Playwright's download). It uses a throwaway browser profile. Without any Chromium it leaves the HTML for Safari's File > Export as PDF |

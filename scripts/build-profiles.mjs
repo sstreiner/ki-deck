@@ -10,14 +10,13 @@
 // per page or folder. UUIDs are derived from the layout, so rebuilding does not change them.
 // Folder keys carry an image of their own (profiles/folder-key.mjs) in their page's Images/
 // folder, where Stream Deck keeps a key's custom image.
-// No dependencies beyond Node.js and macOS's /usr/bin/zip.
+// No dependencies beyond Node.js (scripts/lib/zip.mjs writes the archives).
 
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zip } from "./lib/zip.mjs";
 import { folderKeySvg } from "../profiles/folder-key.mjs";
 import { ACTIONS, DEVICES, PLUGIN, PROFILES } from "../profiles/layouts.mjs";
 
@@ -295,36 +294,13 @@ function profileFiles(profile) {
   return files;
 }
 
-function listFiles(dir) {
-  return readdirSync(dir, { recursive: true })
-    .map((p) => join(dir, p))
-    .filter((p) => statSync(p).isFile())
-    .map((p) => relative(dir, p))
-    .sort();
-}
-
 function build(profile) {
-  const stage = mkdtempSync(join(tmpdir(), "kiro-profile-"));
-  try {
-    for (const [path, content] of Object.entries(profileFiles(profile))) {
-      mkdirSync(join(stage, dirname(path)), { recursive: true });
-      writeFileSync(join(stage, path), typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`);
-    }
-    const files = listFiles(stage);
-    for (const p of [...files, ...new Set(files.flatMap((f) => ancestors(f)))]) utimesSync(join(stage, p), FIXED_TIME, FIXED_TIME);
-
-    const out = join(OUT_DIR, `${profile.file}.streamDeckProfile`);
-    rmSync(out, { force: true }); // zip adds to an existing archive instead of replacing it
-    execFileSync("/usr/bin/zip", ["-q", "-X", "-D", out, ...files], { cwd: stage });
-    return { out, folders: resolve(profile).pages.length - 1 };
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
-}
-
-function ancestors(path) {
-  const parts = path.split("/").slice(0, -1);
-  return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  const entries = Object.entries(profileFiles(profile))
+    .map(([name, content]) => ({ name, data: typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n` }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const out = join(OUT_DIR, `${profile.file}.streamDeckProfile`);
+  writeFileSync(out, zip(entries, { mtime: FIXED_TIME }));
+  return { out, folders: resolve(profile).pages.length - 1 };
 }
 
 // ---- Preview -----------------------------------------------------------------------------

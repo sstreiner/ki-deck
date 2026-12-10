@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FOLDER_ICON, FONT, folderKeyLayout, folderKeySvg } from "../profiles/folder-key.mjs";
+import { unzip } from "../scripts/lib/zip.mjs";
 import { icon, renderLockdown } from "../src/render/tiles";
 import { BUNDLED_PROFILES, installedCount, profileFor, switchWhenInstalled } from "../src/profiles";
 
@@ -19,15 +20,22 @@ interface FolderKey {
   state: Record<string, unknown>;
 }
 
+/** One file of a zip archive, as text. */
+function entry(zip: string, name: string): string {
+  const data = unzip(readFileSync(zip)).get(name);
+  if (!data) throw new Error(`${zip} has no ${name}`);
+  return data.toString("utf8");
+}
+
 /** Builds the profiles (deterministic, the same files `npm run build` writes) and returns every folder key in them. */
 function builtFolderKeys(): FolderKey[] {
   execFileSync(process.execPath, [join(REPO, "scripts", "build-profiles.mjs")], { cwd: REPO, stdio: "ignore" });
   const keys: FolderKey[] = [];
   for (const name of manifest.Profiles.map((p: { Name: string }) => p.Name)) {
     const zip = join(REPO, "net.streiner.ki-deck.sdPlugin", `${name}.streamDeckProfile`);
-    const files = execFileSync("/usr/bin/unzip", ["-Z1", zip], { encoding: "utf8" }).split("\n").filter(Boolean);
+    const files = [...unzip(readFileSync(zip)).keys()];
     for (const page of files.filter((f) => f.endsWith("/manifest.json") && f.includes("/Profiles/"))) {
-      const json = JSON.parse(execFileSync("/usr/bin/unzip", ["-p", zip, page], { encoding: "utf8" }));
+      const json = JSON.parse(entry(zip, page));
       for (const controller of json.Controllers) {
         for (const action of Object.values(controller.Actions ?? {}) as Array<{ UUID: string; States: Array<Record<string, unknown>> }>) {
           if (action.UUID === "com.elgato.streamdeck.profile.openchild") keys.push({ profile: name, page, files, zip, state: action.States[0]! });
@@ -65,7 +73,7 @@ describe("folder keys", () => {
       expect(state.Image, profile).toMatch(/^Images\/[0-9A-Z]{26}Z\.svg$/);
       const image = page.replace(/manifest\.json$/, String(state.Image)); // in the key's own page
       expect(files, `${profile}: ${image}`).toContain(image);
-      expect(execFileSync("/usr/bin/unzip", ["-p", zip, image], { encoding: "utf8" })).toBe(folderKeySvg(String(state.Title)));
+      expect(entry(zip, image)).toBe(folderKeySvg(String(state.Title)));
     }
   });
 });

@@ -1,0 +1,972 @@
+#!/usr/bin/env node
+// @ts-check
+// ki-deck: configure and check the Kiro side of ki-deck. The command line on Windows, started by
+// ki-deck.cmd; macOS still uses bin/ki-deck (sh) until this one has been checked there.
+// One file with Node built-ins only: the installer copies it into ~/.ki-deck/bin as it is.
+// Run `ki-deck help` for the command list.
+
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { homedir, release, version } from "node:os";
+import { basename, dirname, join, resolve, sep, win32 } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { inflateRawSync } from "node:zlib";
+
+const WIN = process.platform === "win32";
+const HOME = homedir();
+const BASE = process.env.KI_DECK_HOME || join(HOME, ".ki-deck");
+const HOOK_FILE = join(HOME, ".kiro", "hooks", "ki-deck.json");
+const KIRO_EXTENSIONS = join(HOME, ".kiro", "extensions");
+const PLUGIN_UUID = "net.streiner.ki-deck";
+const COMPANION_ID = "sstreiner.ki-deck-companion";
+const CATEGORIES = ["shell", "write", "mcp"];
+const KD_HOOK = join(BASE, "bin", WIN ? "kd-hook.exe" : "kd-hook");
+const ENDPOINT = bridgeEndpoint(BASE);
+
+const SYSTEM = process.env.SystemRoot || "C:\\Windows";
+const LOCAL = process.env.LOCALAPPDATA || join(HOME, "AppData", "Local");
+const ROAMING = process.env.APPDATA || join(HOME, "AppData", "Roaming");
+const PROGRAM_FILES = process.env.ProgramFiles || "C:\\Program Files";
+const STREAM_DECK_EXE = join(PROGRAM_FILES, "Elgato", "StreamDeck", "StreamDeck.exe");
+const SD_PLUGINS = WIN ? join(ROAMING, "Elgato", "StreamDeck", "Plugins") : join(HOME, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins");
+const PLUGIN_DIR = join(SD_PLUGINS, `${PLUGIN_UUID}.sdPlugin`);
+const SD_PROFILES = WIN ? join(ROAMING, "Elgato", "StreamDeck", "ProfilesV3") : join(HOME, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3");
+const KIRO_DIRS = [join(LOCAL, "Programs", "Kiro"), join(PROGRAM_FILES, "Kiro")];
+
+const USAGE = `Usage: ki-deck <command>
+
+  doctor                        Check the installation and show what is still missing
+  status                        Show gates, lockdown and bridge state
+  gate <shell|write|mcp> <on|off>
+                                Route approvals for a category through Stream Deck
+  lockdown <on|off>             Block shell, writes and MCP in every Kiro session
+  permissions [workspace]       Print the Kiro allow rules gate mode needs, and where they go
+  profiles [--replace] [--yes]  Put the Kiro profile on every connected Stream Deck device;
+                                --replace first swaps out older Kiro profiles (with backups)
+  test                          Send a synthetic shell approval through the gate
+  config                        Open config.json
+  uninstall [--purge] [--yes]   Remove hooks and scripts (--purge also deletes config and data)
+  deck <command>                Deck sessions: Kiro sessions Stream Deck runs and controls
+                                (model, effort, autopilot, stop, approvals). See: deck help
+  report [--days N] [--no-open] Write the activity report (HTML, last 30 days) and open it
+  push [status|test]            Push notifications to your phone: show the setting, or send a test`;
+
+const DECK_USAGE = `Usage: ki-deck deck <command>
+
+  start [options] [prompt|-]    Start a deck session in the current folder; "-" reads the prompt from stdin
+      --cwd DIR                   in DIR instead
+      --model ID                  with this model (see: deck models)
+      --effort LEVEL              with this effort level
+      --autopilot | --supervised  run tools on its own, or ask Stream Deck first (config: deck.autopilot)
+  say [--session ID] text|-     Prompt the session; while it works, steer the running turn instead
+  stop [--session ID]           Stop the running turn
+  model [--session ID] ID       Switch the model
+  effort [--session ID] LEVEL   Switch the effort level
+  autopilot [--session ID] on|off
+  set [--session ID] SETTING VALUE
+                                Any setting Kiro offers (mode, model, effortLevel, autopilot, ...)
+  list                          Deck sessions (* marks the one the deck keys act on)
+  models                        Models Kiro offers, with credit rates
+  open [--session ID]           Open the transcript
+  close [--session ID]          End the session
+
+Options come before the text. Without --session, commands act on the session the deck keys
+act on (the one picked last with its Session key, else the most recently used). ID may be a
+unique prefix.`;
+
+class Die extends Error {}
+
+/** @param {string} message @returns {never} */
+function die(message) {
+  throw new Die(message);
+}
+
+/** @param {string} text */
+const say = (text) => process.stdout.write(`${text}\n`);
+
+// ---- Shared rules (the same as src/bridge/endpoint.ts and src/bridge/paths.ts) -------------
+
+/** Where the bridge listens: a Unix socket, or a named pipe on Windows. @param {string} base */
+export function bridgeEndpoint(base, platform = process.platform) {
+  if (platform !== "win32") return join(base, "run", "bridge.sock");
+  const key = createHash("sha256").update(win32.resolve(base).toLowerCase()).digest("hex").slice(0, 16);
+  return `\\\\.\\pipe\\ki-deck-${key}`;
+}
+
+/** Kiro's folder name for a workspace (~/.kiro/workspace-roots/<key>). @param {string} path */
+export function kiroWorkspaceKey(path) {
+  const windowsPath = /^[A-Za-z]:([\\/]|$)/.test(path) || /^[\\/]{2}[^\\/]/.test(path);
+  const normalized = windowsPath ? path.replace(/\\/g, "/").toLowerCase() : path;
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+// ---- The bridge ----------------------------------------------------------------------------
+
+/**
+ * One request to the bridge. Resolves undefined when it does not answer.
+ * @param {string} method @param {string} path @param {unknown} [body] @param {number} [timeoutMs]
+ * @returns {Promise<{ status: number, text: string } | undefined>}
+ */
+function bridge(method, path, body, timeoutMs = 120_000) {
+  return new Promise((done) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    const req = request(
+      { socketPath: ENDPOINT, path, method, timeout: timeoutMs, headers: data === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(data) } },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => done({ status: res.statusCode ?? 0, text }));
+      },
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => done(undefined));
+    req.end(data);
+  });
+}
+
+/** The bridge's health document, undefined when it is not running. @returns {Promise<Record<string, any> | undefined>} */
+async function health() {
+  const res = await bridge("GET", "/v1/health", undefined, 1000);
+  if (!res || res.status !== 200) return undefined;
+  try {
+    return JSON.parse(res.text);
+  } catch {
+    return undefined;
+  }
+}
+
+async function requireBridge() {
+  const h = await health();
+  if (!h) die("the Stream Deck plugin is not running. Open Stream Deck first.");
+  return h;
+}
+
+/** POSTs `body`, prints the bridge's message, and fails when the bridge declined. @param {string} path @param {object} body */
+async function post(path, body) {
+  const res = await bridge("POST", path, body);
+  if (!res) die("no answer from the Stream Deck plugin");
+  /** @type {{ ok?: boolean, message?: string }} */
+  let answer;
+  try {
+    answer = JSON.parse(res.text);
+  } catch {
+    say(res.text);
+    return 1;
+  }
+  if (answer.message) say(answer.message);
+  return answer.ok ? 0 : 1;
+}
+
+// ---- Files ---------------------------------------------------------------------------------
+
+/** @param {string} path */
+function readText(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+const gated = () => readText(join(BASE, "gated")).split(/\r?\n/).map((l) => l.trim()).filter((c) => CATEGORIES.includes(c));
+
+function requireInstall() {
+  if (!existsSync(KD_HOOK)) die(`not installed. Run the installer first (${WIN ? "node scripts\\install.mjs" : "scripts/install.sh"} in the repository).`);
+}
+
+/** Replaces `path` with `text` atomically. A hook reading it right now may hold it on Windows: retry. @param {string} path @param {string} text */
+function writeAtomic(path, text) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  for (let i = 0; ; i++) {
+    try {
+      renameSync(tmp, path);
+      return;
+    } catch (error) {
+      if (i >= 20 || !["EPERM", "EACCES", "EBUSY"].includes(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); // a short, synchronous pause
+    }
+  }
+}
+
+/** A file's age, for doctor. @param {string} path */
+function age(path) {
+  const s = Math.round((Date.now() - statSync(path).mtimeMs) / 1000);
+  if (s < 120) return `${s}s ago`;
+  if (s < 7200) return `${Math.round(s / 60)}m ago`;
+  return `${Math.round(s / 3600)}h ago`;
+}
+
+// ---- Programs --------------------------------------------------------------------------------
+
+/** Output of a quick command, "" when it fails. @param {string} cmd @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
+function quiet(cmd, args, env) {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, windowsHide: true, ...(env ? { env } : {}) }).trim();
+  } catch {
+    return "";
+  }
+}
+
+/** The first `name` on the PATH (with .exe on Windows), or the first of `extra` that exists. @param {string} name @param {string[]} [extra] */
+function which(name, extra = []) {
+  const file = WIN ? `${name}.exe` : name;
+  const dirs = (process.env.PATH ?? "").split(WIN ? ";" : ":").filter(Boolean);
+  return [...dirs.map((d) => join(d, file)), ...extra].find((p) => {
+    try {
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+const kiroExe = () => KIRO_DIRS.map((d) => join(d, "Kiro.exe")).find((p) => existsSync(p));
+
+/**
+ * Kiro's command line (what kiro.cmd runs): Kiro.exe as Node with Kiro's cli.js, without cmd.exe.
+ * @param {string[]} args
+ */
+function kiroCli(args) {
+  const exe = kiroExe();
+  if (!exe) return false;
+  const cli = join(exe, "..", "resources", "app", "out", "cli.js");
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  delete env.VSCODE_DEV;
+  return spawnSync(exe, [cli, ...args], { stdio: "ignore", env, windowsHide: true, timeout: 120_000 }).status === 0;
+}
+
+/** Opens a file or URL in its default app. @param {string} target */
+function open(target) {
+  if (WIN) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) spawn(join(SYSTEM, "System32", "rundll32.exe"), ["url.dll,FileProtocolHandler", target], { detached: true, stdio: "ignore" }).unref();
+    else spawn(join(SYSTEM, "explorer.exe"), [target], { detached: true, stdio: "ignore" }).unref();
+  } else {
+    spawn(process.platform === "darwin" ? "/usr/bin/open" : "xdg-open", [target], { detached: true, stdio: "ignore" }).unref();
+  }
+}
+
+/** The version in a `reg query` answer for a program's uninstall entry. @param {string} displayName */
+function installedVersion(displayName) {
+  const reg = join(SYSTEM, "System32", "reg.exe");
+  for (const root of ["HKCU", "HKLM"]) {
+    const found = quiet(reg, ["query", `${root}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, "/s", "/f", displayName, "/d", "/e"]);
+    const key = found.split(/\r?\n/).find((l) => l.startsWith("HKEY_"));
+    if (!key) continue;
+    const m = /DisplayVersion\s+REG_\w+\s+(.+)/.exec(quiet(reg, ["query", key.trim(), "/v", "DisplayVersion"]));
+    if (m?.[1]) return m[1].trim();
+  }
+  return "";
+}
+
+const streamDeckRunning = () =>
+  WIN
+    ? quiet(join(SYSTEM, "System32", "tasklist.exe"), ["/FI", "IMAGENAME eq StreamDeck.exe", "/FO", "CSV", "/NH"]).toLowerCase().includes("streamdeck.exe")
+    : spawnSync("/usr/bin/pgrep", ["-f", "Elgato Stream Deck.app/Contents/MacOS"], { stdio: "ignore" }).status === 0;
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Quits Stream Deck and waits for it to be gone. Windows: asks it to close, ends it after 5 s (as the installer does). */
+async function quitStreamDeck() {
+  const taskkill = join(SYSTEM, "System32", "taskkill.exe");
+  if (WIN) quiet(taskkill, ["/IM", "StreamDeck.exe"]);
+  else quiet("/usr/bin/osascript", ["-e", 'tell application id "com.elgato.StreamDeck" to quit']);
+  for (let i = 0; i < 20 && streamDeckRunning(); i++) {
+    if (WIN && i === 5) quiet(taskkill, ["/F", "/T", "/IM", "StreamDeck.exe"]);
+    await sleep(1000);
+  }
+  return !streamDeckRunning();
+}
+
+function startStreamDeck() {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE; // when Kiro.exe runs this command as Node
+  if (!WIN) spawn("/usr/bin/open", ["-b", "com.elgato.StreamDeck"], { detached: true, stdio: "ignore", env }).unref();
+  else if (existsSync(STREAM_DECK_EXE)) spawn(STREAM_DECK_EXE, [], { detached: true, stdio: "ignore", env }).unref();
+}
+
+/** Dotted version `a` is at least `b`, comparing major and minor. @param {string} a @param {string} b */
+function atLeast(a, b) {
+  const [x1 = 0, x2 = 0] = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [y1 = 0, y2 = 0] = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  return x1 !== y1 ? x1 > y1 : x2 >= y2;
+}
+
+/** @param {string} question */
+async function confirm(question) {
+  if (!process.stdin.isTTY) die("not a terminal: re-run with --yes");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await new Promise((done) => rl.question(`${question} [y/N] `, done));
+  rl.close();
+  return ["y", "Y", "yes"].includes(String(answer).trim());
+}
+
+// ---- Commands --------------------------------------------------------------------------------
+
+/** @param {string[]} args */
+function cmdGate(args) {
+  const [category, state] = args;
+  if (args.length !== 2 || !CATEGORIES.includes(category ?? "") || !["on", "off"].includes(state ?? "")) die("usage: ki-deck gate <shell|write|mcp> <on|off>");
+  requireInstall();
+  const keep = CATEGORIES.filter((c) => (c === category ? state === "on" : gated().includes(c)));
+  writeAtomic(join(BASE, "gated"), keep.map((c) => `${c}\n`).join(""));
+  if (state === "on") {
+    say(`Gate on for ${category}: approvals wait for Stream Deck. If Stream Deck is unreachable, Kiro shows its own prompt.`);
+    say("To avoid approving twice, add the allow rules from: ki-deck permissions <workspace>");
+  } else {
+    say(`Gate off for ${category}: Kiro decides as usual; Stream Deck only displays activity.`);
+  }
+  return 0;
+}
+
+/** @param {string[]} args */
+function cmdLockdown(args) {
+  requireInstall();
+  const file = join(BASE, "lockdown");
+  if (args[0] === "on") {
+    writeFileSync(file, "", { mode: 0o600 });
+    say("Lockdown on: shell, writes and MCP are blocked in every Kiro session, even if Stream Deck is closed.");
+  } else if (args[0] === "off") {
+    rmSync(file, { force: true });
+    say("Lockdown off.");
+  } else {
+    die("usage: ki-deck lockdown <on|off>");
+  }
+  return 0;
+}
+
+async function cmdStatus() {
+  say(`Gated categories: ${gated().join(" ") || "none (Mirror mode everywhere)"}`);
+  say(`Lockdown:         ${existsSync(join(BASE, "lockdown")) ? "ON" : "off"}`);
+  say(`Kiro hooks:       ${existsSync(HOOK_FILE) ? "installed" : "missing"}`);
+  const h = await health();
+  say(`Bridge:           ${h ? `running ${JSON.stringify(h)}` : "not running"}`);
+  return 0;
+}
+
+/**
+ * The programs the hook file starts, with %USERPROFILE% (Windows) or $HOME (POSIX) expanded.
+ * @param {string} json
+ */
+export function hookPrograms(json) {
+  /** @type {{ hooks?: Array<{ action?: { command?: unknown } }> }} */
+  const file = JSON.parse(json);
+  const programs = new Set();
+  for (const hook of file.hooks ?? []) {
+    const command = hook.action?.command;
+    if (typeof command !== "string" || !command.includes("kd-hook")) continue;
+    const program = /^"([^"]+)"/.exec(command)?.[1] ?? command.split(" ")[0] ?? "";
+    programs.add(program.replace(/%USERPROFILE%/gi, HOME).replace(/\$HOME|\$\{HOME\}/g, HOME));
+  }
+  return [...programs];
+}
+
+async function cmdDoctor() {
+  let fails = 0;
+  const pass = (/** @type {string} */ t) => say(`  ok    ${t}`);
+  const warn = (/** @type {string} */ t) => say(`  warn  ${t}`);
+  const fail = (/** @type {string} */ t) => {
+    say(`  FAIL  ${t}`);
+    fails++;
+  };
+
+  say("System");
+  if (WIN) {
+    if (Number.parseInt(release(), 10) >= 10) pass(`${version()} (${release()})`);
+    else fail(`Windows ${release()} (Windows 10 or later required)`);
+  } else {
+    pass(`${version()} (${release()})`);
+  }
+  pass(`Node.js ${process.versions.node} runs this command`);
+
+  say("Stream Deck");
+  if (WIN) {
+    if (!existsSync(STREAM_DECK_EXE)) fail("Stream Deck app not found. Install it from https://www.elgato.com/downloads");
+    else {
+      const sd = installedVersion("Elgato Stream Deck");
+      if (!sd || atLeast(sd, "7.6")) pass(`Stream Deck ${sd || "installed"}`);
+      else fail(`Stream Deck ${sd} (the plugin needs 7.6 or later)`);
+    }
+    if (streamDeckRunning()) pass("Stream Deck is running");
+    else warn("Stream Deck is not running");
+  }
+  if (existsSync(PLUGIN_DIR)) pass(`plugin ${PLUGIN_UUID} installed`);
+  else warn(`plugin ${PLUGIN_UUID} not installed: double-click the .streamDeckPlugin package, or run the installer from the repository`);
+  const h = await health();
+  if (h) pass(`bridge answering on ${ENDPOINT}`);
+  else warn("bridge not answering (starts with the plugin)");
+
+  say("Kiro");
+  if (WIN) {
+    const dir = KIRO_DIRS.find((d) => existsSync(join(d, "Kiro.exe")));
+    let kv = "";
+    try {
+      kv = dir ? JSON.parse(readFileSync(join(dir, "resources", "app", "package.json"), "utf8")).version : "";
+    } catch {
+      // no version
+    }
+    if (dir) pass(`Kiro IDE ${kv || "installed"}`);
+    else warn("Kiro IDE not found");
+  }
+  const kiroCliExe = which("kiro-cli", WIN ? [join(PROGRAM_FILES, "Kiro-Cli", "kiro-cli.exe")] : []);
+  if (kiroCliExe) {
+    pass(quiet(kiroCliExe, ["--version"]).split(/\r?\n/)[0] || "kiro-cli");
+    // Only the V3 engine runs global hooks; kiro-cli 3.0 chats on V2 unless told otherwise.
+    const engine = quiet(kiroCliExe, ["settings", "chat.agentEngine", "--format", "json"]).replace(/["\s]/g, "");
+    if (engine === "v3") pass("kiro-cli chat uses the V3 engine, which runs the hooks");
+    else warn(`kiro-cli chat uses the ${engine || "default V2"} engine, which ignores ~/.kiro/hooks. Run: kiro-cli settings chat.agentEngine v3`);
+  } else {
+    warn("kiro-cli not found (only needed for CLI sessions, deck sessions, and credits while no Kiro window is open)");
+  }
+  const companions = (existsSync(KIRO_EXTENSIONS) ? readdirSync(KIRO_EXTENSIONS) : []).filter((d) => d.startsWith(`${COMPANION_ID}-`));
+  if (companions.length) {
+    const newest = companions.map((d) => d.slice(COMPANION_ID.length + 1).replace(/-.*$/, "")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1);
+    pass(`companion extension installed (${COMPANION_ID} ${newest})`);
+    if (h && Array.isArray(h.companions)) {
+      if (h.companions.length > 0) pass(`${h.companions.length} Kiro window(s) linked to the bridge: Session keys open their chat and show context use`);
+      else warn("no Kiro window linked to the bridge: reload open Kiro windows (Command Palette -> Developer: Reload Window)");
+    }
+    if (h && Array.isArray(h.noHooks) && h.noHooks.length) {
+      warn(`Kiro runs no hooks for chats in: ${h.noHooks.join(", ")}. Reload that window (Command Palette -> Developer: Reload Window)`);
+    }
+  } else {
+    warn("companion extension not installed (optional; lets the deck answer Kiro's own IDE prompts). Run the installer");
+  }
+
+  say("ki-deck");
+  if (existsSync(BASE)) pass(BASE);
+  else fail(`${BASE} missing`);
+  // A gate hook whose program cannot start counts as "no opinion" for Kiro: check it runs.
+  const kdVersion = existsSync(KD_HOOK) ? quiet(KD_HOOK, ["version"]) : "";
+  if (kdVersion) pass(`kd-hook ${kdVersion}`);
+  else fail(`kd-hook missing or does not run (${KD_HOOK}): run the installer`);
+  if (!existsSync(HOOK_FILE)) {
+    fail(`hook file missing: ${HOOK_FILE}`);
+  } else {
+    try {
+      const missing = hookPrograms(readFileSync(HOOK_FILE, "utf8")).filter((p) => !existsSync(p));
+      if (missing.length) fail(`the hook file starts programs that do not exist: ${missing.join(", ")}. Run the installer`);
+      else pass(`hook file ${HOOK_FILE}`);
+    } catch {
+      fail(`hook file is not valid JSON: ${HOOK_FILE}`);
+    }
+  }
+  for (const f of existsSync(join(HOME, ".kiro", "hooks")) ? readdirSync(join(HOME, ".kiro", "hooks")) : []) {
+    if (f.endsWith(".json") && f !== basename(HOOK_FILE)) warn(`other global hooks run alongside: ${f}`);
+  }
+  for (const [surface, what, how] of [
+    ["ide", "Kiro IDE", "open a NEW chat session, send a prompt, run doctor again"],
+    ["cli", "kiro-cli", "start a NEW kiro-cli chat, send a prompt, run doctor again"],
+  ]) {
+    const marker = join(BASE, "run", `seen-${surface}`);
+    if (existsSync(marker)) pass(`${what} called the hooks ${age(marker)}`);
+    else warn(`no event from ${what} yet: ${how}`);
+  }
+  const g = gated();
+  if (g.length) warn(`gated: ${g.join(" ")}. Kiro needs matching allow rules to avoid double prompts: ki-deck permissions <workspace>`);
+  else pass("no gates (Mirror mode): Kiro prompts exactly as before");
+  if (existsSync(join(BASE, "lockdown"))) warn("lockdown is ON: ki-deck lockdown off");
+  if (WIN) {
+    const onPath = (process.env.PATH ?? "").split(";").some((d) => d && win32.resolve(d).toLowerCase() === win32.resolve(BASE, "bin").toLowerCase());
+    if (onPath) pass("the ki-deck command is on your PATH");
+    else warn(`${join(BASE, "bin")} is not on this terminal's PATH: open a new terminal (the installer added it to your user PATH)`);
+  }
+
+  if (h && typeof h.push === "string") {
+    say("Optional");
+    if (h.push.startsWith("invalid")) warn(`push notifications: ${h.push}`);
+    else pass(`push notifications: ${h.push}`);
+  }
+
+  say("");
+  say(fails === 0 ? "No blocking problems." : `${fails} blocking problem(s).`);
+  return fails === 0 ? 0 : 1;
+}
+
+/** @param {string[]} args */
+function cmdPermissions(args) {
+  const input = resolve(args[0] ?? process.cwd());
+  if (!existsSync(input) || !statSync(input).isDirectory()) die(`not a directory: ${input}`);
+  // Observed, not documented: Kiro names the folder after the first 16 hex chars of
+  // sha256(workspace path), on Windows with "/" and in lowercase. Try the path as given and real.
+  const roots = join(HOME, ".kiro", "workspace-roots");
+  const real = realpathSync(input);
+  const dir = [input, real].map((p) => join(roots, kiroWorkspaceKey(p))).find((d) => existsSync(d));
+  say(`Workspace: ${real}`);
+  if (dir) say(`Permissions file: ${join(dir, "permissions.yaml")}`);
+  else {
+    say("Permissions file: not created yet. In Kiro, open the Command Palette and run");
+    say('  "Open Permissions (Workspace)", or pick "Always allow → This workspace" once.');
+  }
+  const g = gated();
+  if (!g.length) {
+    say("");
+    say("No category is gated, so no rules are needed.");
+    return 0;
+  }
+  say("");
+  say("Add these items under 'rules:' (this command never edits the file for you):");
+  say("");
+  for (const c of g) {
+    if (c === "shell") say('  - capability: shell\n    effect: allow\n    match: ["*"]');
+    if (c === "write") say('  - capability: fs_write\n    effect: allow\n    match: ["./**"]');
+    if (c === "mcp") say('  - capability: mcp\n    effect: allow\n    match: ["*"]');
+  }
+  if (g.includes("shell")) {
+    say("  - capability: shell");
+    say("    effect: deny        # deny always wins, even over Stream Deck");
+    say(WIN ? '    match: ["Remove-Item -Recurse *", "rm -rf *", "git push --force*"]' : '    match: ["sudo *", "rm -rf *", "git push --force*"]');
+  }
+  return 0;
+}
+
+// ---- Profiles --------------------------------------------------------------------------------
+
+/**
+ * The files of a zip archive (a .streamDeckProfile) by name, as scripts/lib/zip.mjs reads them:
+ * stored and deflated entries, no folder entries. Copied here because this file stands alone.
+ * @param {Buffer} archive
+ * @returns {Map<string, Buffer>}
+ */
+export function unzip(archive) {
+  let end = archive.length - 22;
+  while (end >= 0 && archive.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error("not a zip archive");
+  const count = archive.readUInt16LE(end + 10);
+  let at = archive.readUInt32LE(end + 16);
+  /** @type {Map<string, Buffer>} */
+  const files = new Map();
+  for (let i = 0; i < count; i++) {
+    if (archive.readUInt32LE(at) !== 0x02014b50) throw new Error("broken zip directory");
+    const method = archive.readUInt16LE(at + 10);
+    const size = archive.readUInt32LE(at + 20);
+    const nameLength = archive.readUInt16LE(at + 28);
+    const offset = archive.readUInt32LE(at + 42);
+    const name = archive.toString("utf8", at + 46, at + 46 + nameLength);
+    at += 46 + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
+    if (name.endsWith("/")) continue;
+    const start = offset + 30 + archive.readUInt16LE(offset + 26) + archive.readUInt16LE(offset + 28);
+    const body = archive.subarray(start, start + size);
+    if (method === 0) files.set(name, Buffer.from(body));
+    else if (method === 8) files.set(name, inflateRawSync(body));
+    else throw new Error(`${name}: unsupported compression ${method}`);
+  }
+  return files;
+}
+
+/** Number of actions (keys, dials, folders) on a profile's pages. @param {string} profile */
+function actionCount(profile) {
+  const pages = join(profile, "Profiles");
+  let count = 0;
+  for (const page of existsSync(pages) ? readdirSync(pages) : []) count += (readText(join(pages, page, "manifest.json")).match(/"ActionID"/g) ?? []).length;
+  return count;
+}
+
+/** The profiles in Stream Deck's ProfilesV3 folder that this plugin installed. @param {string} profilesDir */
+function kiroProfiles(profilesDir) {
+  return (existsSync(profilesDir) ? readdirSync(profilesDir) : [])
+    .filter((d) => d.endsWith(".sdProfile"))
+    .flatMap((d) => {
+      try {
+        /** @type {{ InstalledByPluginUUID?: unknown, Name?: unknown, PreconfiguredName?: unknown }} */
+        const manifest = JSON.parse(readFileSync(join(profilesDir, d, "manifest.json"), "utf8"));
+        if (manifest.InstalledByPluginUUID !== PLUGIN_UUID) return [];
+        return [{ profile: join(profilesDir, d), name: typeof manifest.Name === "string" ? manifest.Name : d, bundled: typeof manifest.PreconfiguredName === "string" ? manifest.PreconfiguredName : "" }];
+      } catch {
+        return []; // not a readable profile
+      }
+    });
+}
+
+/**
+ * What `profiles --replace` swaps: each installed Kiro profile with the current layout it was
+ * installed from, unpacked into `work`. A profile whose layout the plugin no longer ships gets `skip`.
+ * @param {string} profilesDir Stream Deck's ProfilesV3 folder
+ * @param {string} pluginDir the installed plugin (its profiles/*.streamDeckProfile)
+ * @param {string} work an empty folder
+ */
+export function planProfiles(profilesDir, pluginDir, work) {
+  return kiroProfiles(profilesDir).map(({ profile, name, bundled }) => {
+    const archive = bundled ? join(pluginDir, `${bundled}.streamDeckProfile`) : "";
+    if (!archive || !existsSync(archive)) return { profile, name, fresh: "", before: 0, after: 0, skip: `the plugin no longer ships ${bundled || "its layout"}` };
+    const unpack = join(work, basename(profile));
+    for (const [file, data] of unzip(readFileSync(archive))) {
+      const target = resolve(unpack, file);
+      if (!target.startsWith(unpack + sep)) throw new Error(`${archive}: unexpected path ${file}`);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, data);
+    }
+    const top = readdirSync(unpack).find((d) => d.endsWith(".sdProfile"));
+    if (!top) throw new Error(`${archive} holds no profile`);
+    const fresh = join(unpack, top);
+    return { profile, name, fresh, before: actionCount(profile), after: actionCount(fresh), skip: "" };
+  });
+}
+
+/** Moves a folder, also to another drive (a redirected AppData). @param {string} from @param {string} to */
+function move(from, to) {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EXDEV") throw error;
+    cpSync(from, to, { recursive: true });
+    rmSync(from, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Puts the current layout's pages into each planned profile, keeping everything Stream Deck
+ * stored about the installed one: its device, name and plugin link. Each profile is copied to
+ * `backup` first; its old pages go to `work`. Stops at the first failure.
+ * @param {Array<{ profile: string, fresh: string }>} plan
+ * @param {string} backup
+ * @param {string} work
+ */
+export function applyProfiles(plan, backup, work) {
+  mkdirSync(backup, { recursive: true });
+  for (const { profile, fresh } of plan) {
+    const id = basename(profile);
+    cpSync(profile, join(backup, id), { recursive: true });
+    move(join(profile, "Profiles"), join(work, `${id}.old-pages`));
+    move(join(fresh, "Profiles"), join(profile, "Profiles"));
+    const file = join(profile, "manifest.json");
+    const installed = JSON.parse(readFileSync(file, "utf8"));
+    installed.Pages = JSON.parse(readFileSync(join(fresh, "manifest.json"), "utf8")).Pages;
+    writeAtomic(file, JSON.stringify(installed));
+    say(`  updated ${id}`);
+  }
+}
+
+/** Local time as YYYYMMDD-HHMMSS, for backup folder names. */
+function stamp() {
+  const d = new Date();
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+}
+
+/**
+ * Stream Deck never updates a profile it installed, so this updates the installed Kiro profiles
+ * in place with the plugin's current layouts: same profile and device, new pages. Stream Deck has
+ * to be quit while its files change. Deleting the old profiles instead makes Stream Deck count
+ * fewer actions than it saved, call it data loss and offer to restore a backup.
+ * Resolves false when the user declined, so nothing else should happen.
+ * @param {boolean} yes
+ */
+async function replaceProfiles(yes) {
+  if (!kiroProfiles(SD_PROFILES).length) {
+    say("No Kiro profile is installed yet, so there is nothing to replace; installing instead.");
+    return true;
+  }
+  const shipped = join(PLUGIN_DIR, "profiles");
+  if (!existsSync(shipped)) die(`the plugin's profiles are missing (${shipped}): run the installer first`);
+  const backup = join(BASE, "backups", `profiles-${stamp()}`);
+  mkdirSync(join(BASE, "run"), { recursive: true });
+  const work = mkdtempSync(join(BASE, "run", "profiles."));
+  try {
+    const entries = planProfiles(SD_PROFILES, PLUGIN_DIR, work);
+    for (const e of entries) say(e.skip ? `  skip ${e.name}: ${e.skip}` : `  ${e.name}: ${e.before} actions now, ${e.after} in the current layout`);
+    const plan = entries.filter((e) => !e.skip);
+    if (!plan.length) {
+      say("Nothing to replace.");
+      return true;
+    }
+    say("Their keys change to the current layouts; keys you changed by hand in them are replaced too.");
+    say(`Backups go to ${backup}. Stream Deck quits and restarts; its keys go blank for a few seconds.`);
+    if (plan.some((e) => e.after < e.before)) {
+      say("A layout has fewer actions than before, so Stream Deck may say it detected an error restoring");
+      say("the last session and offer a backup: choose Cancel (Restore would undo this and more).");
+    }
+    if (!yes && !(await confirm("Continue?"))) {
+      say("Nothing changed.");
+      return false;
+    }
+
+    const before = (await health())?.pid;
+    if (!(await quitStreamDeck())) die("Stream Deck did not quit; nothing changed.");
+    try {
+      applyProfiles(plan, backup, work);
+    } catch (error) {
+      startStreamDeck();
+      die(`updating a profile failed (${/** @type {Error} */ (error).message}); the untouched copies are in ${backup}`);
+    }
+    startStreamDeck();
+    let back = false;
+    for (let i = 0; i < 60 && !back; i++) {
+      const pid = (await health())?.pid;
+      back = pid !== undefined && pid !== before;
+      if (!back) await sleep(1000);
+    }
+    if (!back) die("the plugin did not come back after the restart; run ki-deck profiles once Stream Deck is up.");
+    say(`Done. Undo: quit Stream Deck, then put the folders from ${backup} back into ProfilesV3.`);
+    return true;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** @param {string[]} args */
+async function cmdProfiles(args) {
+  let replace = false;
+  let yes = false;
+  for (const a of args) {
+    if (a === "--replace") replace = true;
+    else if (a === "--yes" || a === "-y") yes = true;
+    else die("usage: ki-deck profiles [--replace] [--yes]");
+  }
+  if (replace && !(await replaceProfiles(yes))) return 0;
+  await requireBridge();
+  // Stream Deck drops a deep link that arrives before the plugin has connected to it.
+  for (let i = 0; i < 30; i++) {
+    const h = await health();
+    if (!h || h.streamDeck !== false) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  open(`streamdeck://plugins/message/${PLUGIN_UUID}/profiles`);
+  say("Stream Deck switches each connected device to its Kiro profile.");
+  say("The first time, it asks whether to install the profile: confirm in the Stream Deck app,");
+  say("and the device switches to it a few seconds later.");
+  return 0;
+}
+
+function cmdTest() {
+  requireInstall();
+  say("Sending a synthetic 'shell: echo ki-deck self-test' through the gate...");
+  if (!gated().includes("shell") && !existsSync(join(BASE, "lockdown"))) say("(shell is not gated, so the gate should pass straight through)");
+  else say("(watch your Stream Deck and answer the request)");
+  const event = { hook_event_name: "PreToolUse", session_id: "ki-deck-selftest", cwd: WIN ? process.env.TEMP ?? "C:\\" : "/tmp", tool_name: "shell", tool_input: { command: "echo ki-deck self-test" } };
+  const result = spawnSync(KD_HOOK, ["gate", "shell"], { input: JSON.stringify(event), encoding: "utf8", windowsHide: true });
+  const out = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+  if (result.status === 0) say(out ? `Result: handed back to Kiro's own prompt -> ${out}` : "Result: allowed (exit 0)");
+  else if (result.status === 2) say(`Result: denied (exit 2) -> ${out}`);
+  else {
+    say(`Result: unexpected exit ${result.status} -> ${out}`);
+    return 1;
+  }
+  return 0;
+}
+
+function cmdConfig() {
+  const file = join(BASE, "config.json");
+  if (!existsSync(file)) die("no config yet. Run the installer first.");
+  const kiro = WIN ? kiroExe() : undefined;
+  if (kiro) {
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    spawn(kiro, [file], { detached: true, stdio: "ignore", env }).unref();
+  } else if (WIN) spawn(join(SYSTEM, "notepad.exe"), [file], { detached: true, stdio: "ignore" }).unref();
+  else open(file);
+  return 0;
+}
+
+/** Removes `path`, saying so when it cannot (a kd-hook still running on Windows). @param {string} path */
+function remove(path) {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch (error) {
+    say(`  could not remove ${path} (${/** @type {NodeJS.ErrnoException} */ (error).code}); remove it once nothing uses it`);
+  }
+}
+
+/** Windows: takes the ki-deck folder off the user's PATH again. */
+function removeFromUserPath() {
+  const reg = join(SYSTEM, "System32", "reg.exe");
+  const m = /^\s+Path\s+(REG_\w+)\s+(.*)$/im.exec(quiet(reg, ["query", "HKCU\\Environment", "/v", "Path"]));
+  if (!m) return;
+  const bin = win32.resolve(BASE, "bin").toLowerCase();
+  const entries = (m[2] ?? "").trim().split(";");
+  const kept = entries.filter((e) => !e.trim() || win32.resolve(e.trim().replace(/%USERPROFILE%/gi, HOME)).toLowerCase() !== bin);
+  if (kept.length === entries.length) return;
+  quiet(reg, ["add", "HKCU\\Environment", "/v", "Path", "/t", m[1] ?? "REG_EXPAND_SZ", "/d", kept.join(";"), "/f"]);
+  say(`  took ${join(BASE, "bin")} off your user PATH`);
+}
+
+/** @param {string[]} args */
+async function cmdUninstall(args) {
+  const purge = args.includes("--purge");
+  const yes = args.includes("--yes") || args.includes("-y");
+  for (const a of args) if (!["--purge", "--yes", "-y"].includes(a)) die(`unknown option: ${a}`);
+  if (!/[\\/]\.?ki-deck$/.test(BASE)) die(`refusing to remove unexpected path: ${BASE}`);
+  let linked = false;
+  try {
+    linked = lstatSync(PLUGIN_DIR).isSymbolicLink();
+  } catch {
+    // not there
+  }
+  const companion = existsSync(KIRO_EXTENSIONS) && readdirSync(KIRO_EXTENSIONS).some((d) => d.startsWith(`${COMPANION_ID}-`));
+  say("This removes:");
+  say(`  ${HOOK_FILE}`);
+  say(`  ${join(BASE, "bin")}, ${join(BASE, "run")}, gate and lockdown state`);
+  if (purge) say(`  ${BASE} (config, event ledger, backups)`);
+  if (linked) say("  the linked Stream Deck plugin");
+  if (companion) say("  the Kiro companion extension");
+  if (!yes && !(await confirm("Continue?"))) {
+    say("Nothing changed.");
+    return 0;
+  }
+  rmSync(HOOK_FILE, { force: true });
+  if (linked) {
+    unlinkSync(PLUGIN_DIR);
+    say("Plugin unlinked. Quit and reopen Stream Deck to unload it.");
+  } else if (existsSync(PLUGIN_DIR)) {
+    // Keep the plugin from offering the setup again at every start (src/bridge/setup.ts).
+    const packaged = join(PLUGIN_DIR, "setup", "PACKAGED");
+    if (existsSync(packaged)) writeFileSync(join(PLUGIN_DIR, "setup", ".declined"), readText(packaged));
+    say("The plugin was installed from a package: remove it in Stream Deck, Preferences, Plugins.");
+  }
+  if (companion) {
+    if (kiroCli(["--uninstall-extension", COMPANION_ID])) say("Companion extension removed. Reload open Kiro windows to drop it.");
+    else say(`Remove the companion extension in Kiro's Extensions view (${COMPANION_ID}).`);
+  }
+  if (WIN) removeFromUserPath();
+  if (purge) remove(BASE);
+  else {
+    for (const p of ["bin", "run", "gated", "lockdown", "VERSION"]) remove(join(BASE, p));
+    say(`Kept ${join(BASE, "config.json")}, data and backups. Use --purge to delete them.`);
+  }
+  say("Uninstalled. Running Kiro sessions keep the old hooks until they end; new sessions start clean.");
+  return 0;
+}
+
+/** @param {string[]} args */
+async function cmdDeck(args) {
+  const sub = args.shift() ?? "help";
+  if (["help", "-h", "--help"].includes(sub)) {
+    say(DECK_USAGE);
+    return 0;
+  }
+  await requireBridge();
+  /** @type {Record<string, string | boolean>} */
+  const o = {};
+  let cwd = process.cwd();
+  while (args.length) {
+    const a = args[0];
+    const value = () => {
+      if (args.length < 2) die(`${a} needs a value`);
+      args.shift();
+      return /** @type {string} */ (args.shift());
+    };
+    if (a === "--session") o.session = value();
+    else if (a === "--cwd") cwd = value();
+    else if (a === "--model") o.model = value();
+    else if (a === "--effort") o.effort = value();
+    else if (a === "--autopilot" || a === "--supervised") {
+      o.autopilot = a === "--autopilot";
+      args.shift();
+    } else if (a === "--") {
+      args.shift();
+      break;
+    } else break;
+  }
+  let text = args.join(" ");
+  if (text === "-") text = readFileSync(0, "utf8");
+  const session = typeof o.session === "string" ? { session: o.session } : {};
+  switch (sub) {
+    case "start": {
+      if (!existsSync(cwd) || !statSync(cwd).isDirectory()) die(`not a folder: ${cwd}`);
+      return post("/v1/deck/start", { ...o, cwd: realpathSync(cwd), ...(text ? { prompt: text } : {}) });
+    }
+    case "say":
+      if (!text) die("usage: ki-deck deck say [--session ID] text");
+      return post("/v1/deck/say", { ...session, text });
+    case "stop":
+    case "open":
+    case "close":
+    case "list":
+    case "models":
+      return post(`/v1/deck/${sub}`, session);
+    case "model":
+    case "effort":
+      if (args.length !== 1) die(`usage: ki-deck deck ${sub} [--session ID] <value>`);
+      return post("/v1/deck/set", { ...session, setting: sub === "effort" ? "effortLevel" : "model", value: args[0] });
+    case "autopilot":
+      if (args[0] !== "on" && args[0] !== "off") die("usage: ki-deck deck autopilot [--session ID] on|off");
+      return post("/v1/deck/set", { ...session, setting: "autopilot", value: args[0] });
+    case "set":
+      if (args.length !== 2) die("usage: ki-deck deck set [--session ID] <setting> <value>");
+      return post("/v1/deck/set", { ...session, setting: args[0], value: args[1] });
+    default:
+      process.stderr.write(`${DECK_USAGE}\n`);
+      return 1;
+  }
+}
+
+/** @param {string[]} args */
+async function cmdReport(args) {
+  let days = 30;
+  let openIt = true;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--days") days = Number(args[++i]);
+    else if (args[i] === "--no-open") openIt = false;
+    else die("usage: ki-deck report [--days N] [--no-open]");
+  }
+  if (!Number.isInteger(days) || days < 1 || days > 366) die("--days needs a number from 1 to 366");
+  await requireBridge();
+  return post("/v1/report", { days, open: openIt });
+}
+
+/** @param {string[]} args */
+async function cmdPush(args) {
+  const sub = args[0] ?? "status";
+  const h = await requireBridge();
+  if (sub === "status") say(`push: ${h.push ?? "unknown (the running plugin is older than 0.9.0)"}`);
+  else if (sub === "test") return post("/v1/push/test", {});
+  else die("usage: ki-deck push [status|test]");
+  return 0;
+}
+
+/** @param {string[]} argv @returns {Promise<number>} */
+export async function main(argv) {
+  const [cmd = "help", ...args] = argv;
+  try {
+    switch (cmd) {
+      case "doctor":
+        return await cmdDoctor();
+      case "status":
+        return await cmdStatus();
+      case "gate":
+        return cmdGate(args);
+      case "lockdown":
+        return cmdLockdown(args);
+      case "permissions":
+        return cmdPermissions(args);
+      case "profiles":
+        return await cmdProfiles(args);
+      case "test":
+        return cmdTest();
+      case "config":
+        return cmdConfig();
+      case "uninstall":
+        return await cmdUninstall(args);
+      case "deck":
+        return await cmdDeck(args);
+      case "report":
+        return await cmdReport(args);
+      case "push":
+        return await cmdPush(args);
+      case "help":
+      case "-h":
+      case "--help":
+        say(USAGE);
+        return 0;
+      default:
+        process.stderr.write(`${USAGE}\n`);
+        return 1;
+    }
+  } catch (error) {
+    if (!(error instanceof Die)) throw error;
+    process.stderr.write(`ki-deck: ${error.message}\n`);
+    return 1;
+  }
+}
+
+// Run as a program, not imported (by the tests). import.meta.main needs Node 24.2, and Stream
+// Deck's or Kiro's Node may be older.
+const invoked = process.argv[1] ? realpathSync(process.argv[1]) : "";
+const self = fileURLToPath(import.meta.url);
+if (WIN ? invoked.toLowerCase() === self.toLowerCase() : invoked === self) process.exitCode = await main(process.argv.slice(2));

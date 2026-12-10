@@ -32,7 +32,8 @@ export default [
     output: { file: "extension/dist/extension.js", format: "cjs", sourcemap: true },
     external: ["vscode"],
     plugins: [
-      typescript({ tsconfig: "tsconfig.build.json", include: ["src/companion/**/*.ts"], exclude: ["test/**"] }),
+      // The bridge's address and path rules are shared, so both sides agree on every OS.
+      typescript({ tsconfig: "tsconfig.build.json", include: ["src/companion/**/*.ts", "src/bridge/endpoint.ts", "src/bridge/paths.ts"], exclude: ["test/**"] }),
       nodeResolve({ browser: false, exportConditions: ["node"], preferBuiltins: true }),
     ],
   },

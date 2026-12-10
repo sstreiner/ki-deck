@@ -6,11 +6,12 @@
 // with Stream Deck's own Node. Safe to re-run: unchanged files are skipped, changed ones are
 // backed up first. Node built-ins only, so it runs before (and without) `npm ci`.
 //
-// What differs per OS comes in as a Platform (macos.mjs); MULTIOS.md has the Windows plan.
+// What differs per OS comes in as a Platform (macos.mjs, windows.mjs).
 
+import { createHash } from "node:crypto";
 import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { basename, delimiter, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, join, relative, win32 } from "node:path";
 
 export const PLUGIN_UUID = "net.streiner.ki-deck";
 export const COMPANION_ID = "sstreiner.ki-deck-companion";
@@ -22,8 +23,42 @@ const STREAM_DECK_MIN = "7.6";
  * (src/bridge/setup.ts) looks for it to name the command's full path in its notification.
  */
 export const PATH_HINT_PREFIX = 'export PATH="';
+/** The same on Windows, where the folder goes on the user's PATH (src/bridge/setup.ts). */
+export const WINDOWS_PATH_HINT = "add this folder to your user PATH: ";
 
-export const USAGE = `Usage: scripts/install.sh [options]
+/**
+ * Where the bridge listens for the ki-deck folder `base`: the same rule as
+ * src/bridge/endpoint.ts and native/kd-hook/endpoint.go (test/endpoint.test.ts).
+ * @param {string} base
+ * @param {NodeJS.Platform} [platform]
+ */
+export function bridgeEndpoint(base, platform = process.platform) {
+  if (platform !== "win32") return join(base, "run", "bridge.sock");
+  const key = createHash("sha256").update(win32.resolve(base).toLowerCase()).digest("hex").slice(0, 16);
+  return `\\\\.\\pipe\\ki-deck-${key}`;
+}
+
+/** How the hook file names kd-hook; the Windows installer writes its own (windowsHookFile). */
+const POSIX_HOOK_COMMAND = '"$HOME/.ki-deck/bin/kd-hook"';
+
+/**
+ * The hook file for Windows. Kiro runs hook commands through cmd.exe there, which knows no
+ * $HOME, so the commands name kd-hook.exe in the ki-deck folder: through %USERPROFILE% for
+ * the usual one (cmd expands it, also inside quotes), else by its path.
+ * @param {string} json hooks/ki-deck.json
+ * @param {string} base
+ * @param {string} home
+ */
+export function windowsHookFile(json, base, home) {
+  const command = win32.resolve(base) === win32.resolve(home, ".ki-deck") ? '"%USERPROFILE%\\.ki-deck\\bin\\kd-hook.exe"' : `"${win32.join(base, "bin", "kd-hook.exe")}"`;
+  const file = JSON.parse(json);
+  for (const hook of file.hooks ?? []) {
+    if (typeof hook?.action?.command === "string") hook.action.command = hook.action.command.replace(POSIX_HOOK_COMMAND, command);
+  }
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+export const USAGE = `Usage: scripts/install.sh [options]      (Windows: scripts\\install.cmd [options])
 
   --yes, -y          Accept the plan without asking (required when not run from a terminal)
   --dry-run, -n      Show what would change, change nothing
@@ -63,6 +98,14 @@ Next steps
 /**
  * What differs per OS.
  * @typedef {object} Platform
+ * @property {"posix" | "windows"} style How commands run: through sh, with symlinks and modes; or
+ *   through cmd.exe, where Kiro does not expand $HOME and commands need .exe or .cmd files.
+ * @property {string} machine "Mac" or "PC", for the plan ("every session on this Mac").
+ * @property {string[]} requiredTools On the PATH for the Kiro side (macOS's sh command needs curl and shasum).
+ * @property {() => [string, string]} kdHookTarget Go's OS and architecture of the kd-hook build that runs here.
+ * @property {boolean} offersNotifier Offer terminal-notifier (macOS).
+ * @property {(dir: string, dry: boolean) => Promise<"present" | "added" | "failed">} [addToUserPath]
+ *   Windows: puts a folder on the user's PATH (new terminals see it).
  * @property {() => string} checkSystem The OS and its version ("macOS 26.6.2"); throws when unsupported.
  * @property {(name: string) => string} appVersion The version of an installed app, "" when it is missing.
  * @property {() => string | undefined} bundledKiro Kiro IDE's own `kiro` launcher, for when the command is not on the PATH.
@@ -144,15 +187,19 @@ export function versionAtLeast(a, b) {
 
 /** The first executable called `name` on `path`. @param {string} name @param {string | undefined} path */
 export function which(name, path) {
+  // Windows finds `npm` as npm.cmd and `kiro-cli` as kiro-cli.exe; it has no execute bit.
+  const names = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""].map((ext) => name + ext) : [name];
   for (const dir of (path ?? "").split(delimiter)) {
     if (!dir) continue;
-    const candidate = join(dir, name);
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // not here
+    for (const file of names) {
+      const candidate = join(dir, file);
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        // not here
+      }
     }
   }
   return undefined;
@@ -351,7 +398,12 @@ class Installer {
 
   /** Copies `src` to `dest` with `mode`. Skips identical files and backs up changed ones. @param {string} src @param {string} dest @param {number} mode */
   installFile(src, dest, mode) {
-    const content = readFileSync(src);
+    this.installContent(readFileSync(src), dest, mode);
+  }
+
+  /** Writes `content` to `dest` with `mode`, as installFile does. @param {Buffer | string} text @param {string} dest @param {number} mode */
+  installContent(text, dest, mode) {
+    const content = typeof text === "string" ? Buffer.from(text, "utf8") : text;
     const exists = existsSync(dest);
     if (exists && readFileSync(dest).equals(content)) {
       this.say(`  up to date: ${dest}`);
@@ -373,7 +425,22 @@ class Installer {
     const tmp = `${dest}.tmp-${process.pid}`;
     writeFileSync(tmp, content, { mode });
     chmodSync(tmp, mode);
-    renameSync(tmp, dest);
+    try {
+      renameSync(tmp, dest);
+    } catch (error) {
+      // Windows cannot replace a program that runs (a gate waiting on the deck), but it can
+      // rename it: move it aside, put the new one in place, and remove the old one when it can.
+      const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+      if (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw error;
+      const aside = `${dest}.old-${process.pid}`;
+      renameSync(dest, aside);
+      renameSync(tmp, dest);
+      try {
+        rmSync(aside, { force: true });
+      } catch {
+        // still running: the next install removes it (removeLeftovers)
+      }
+    }
     this.say(`  installed: ${dest}`);
   }
 
@@ -382,9 +449,17 @@ class Installer {
 
     this.step("Checking prerequisites");
     this.say(`  ${p.checkSystem()}`);
-    // kd-hook needs curl, the ki-deck command shasum.
-    for (const tool of ["curl", "shasum"]) {
+    for (const tool of p.requiredTools) {
       if (!which(tool, d.env.PATH)) throw new Fail(`'${tool}' not found`);
+    }
+    // kd-hook is a Go program: a package carries it built, a checkout builds it.
+    const [goos, goarch] = p.kdHookTarget();
+    const kdHookName = goos === "windows" ? "kd-hook.exe" : "kd-hook";
+    const kdHookBuild = join(d.root, "hooks", "bin", `${goos}-${goarch}`, kdHookName);
+    if (this.packaged) {
+      if (!existsSync(kdHookBuild)) throw new Fail(`this package has no kd-hook for ${goos}-${goarch}`);
+    } else if (!which("go", d.env.PATH)) {
+      throw new Fail("Go not found: it builds kd-hook, the hook Kiro runs (https://go.dev/dl/)");
     }
     const sd = p.appVersion("Elgato Stream Deck");
     if (!sd) this.warn(`Stream Deck app not found. Install it from https://www.elgato.com/downloads (${STREAM_DECK_MIN} or later).`);
@@ -392,7 +467,7 @@ class Installer {
     else this.warn(`Stream Deck ${sd} is too old for the plugin (${STREAM_DECK_MIN} or later required).`);
     const kiroVersion = p.appVersion("Kiro");
     if (kiroVersion) this.say(`  Kiro IDE ${kiroVersion}`);
-    else this.warn("Kiro IDE not found in /Applications or ~/Applications.");
+    else this.warn(p.style === "windows" ? "Kiro IDE not found." : "Kiro IDE not found in /Applications or ~/Applications.");
     const kiroCli = which("kiro-cli", d.env.PATH);
     if (kiroCli) {
       const version = await d.run(kiroCli, ["--version"], { timeoutMs: 10_000 });
@@ -413,13 +488,20 @@ class Installer {
     const kiro = which("kiro", d.env.PATH) ?? p.bundledKiro();
     const companionReady = kiro !== undefined && ((pluginReady && existsSync(this.extDir)) || (this.packaged && newestVsix(this.extDir) !== undefined));
 
+    const windows = p.style === "windows";
     this.step("Plan");
-    this.say(`  ${this.base}/bin/kd-hook and ${this.base}/bin/ki-deck`);
-    this.say(`  ${this.base}/config.json (only if it does not exist yet)`);
+    if (windows) {
+      this.say(`  ${join(this.base, "bin", kdHookName)} and the ki-deck command (ki-deck.cmd) in ${join(this.base, "bin")}`);
+      this.say(`    ${join(this.base, "bin")} goes on your user PATH`);
+    } else {
+      this.say(`  ${this.base}/bin/kd-hook and ${this.base}/bin/ki-deck`);
+    }
+    if (!this.packaged) this.say("    kd-hook is built from native/kd-hook with Go first");
+    this.say(`  ${join(this.base, "config.json")} (only if it does not exist yet)`);
     if (o.gate) this.say(`  gated categories: ${o.gate.join(" ") || "none"}`);
     else this.say("  gated categories: unchanged (none on a fresh install, so Kiro prompts exactly as before)");
     this.say(`  ${this.hookFile}`);
-    this.say("    global Kiro hooks: every new Kiro IDE and CLI session on this Mac reports to Stream Deck");
+    this.say(`    global Kiro hooks: every new Kiro IDE and CLI session on this ${p.machine} reports to Stream Deck`);
     const installedPlugin = join(p.pluginsDir, `${PLUGIN_UUID}.sdPlugin`);
     if (this.packaged) {
       this.say("  Stream Deck plugin: installed from the package (Stream Deck manages it)");
@@ -448,8 +530,17 @@ class Installer {
 
     this.step("Installing scripts");
     for (const sub of ["", "bin", "run", "data", "logs", "backups"]) this.privateDir(sub ? join(this.base, sub) : this.base);
-    this.installFile(join(d.root, "hooks", "kd-hook"), join(this.base, "bin", "kd-hook"), 0o755);
-    this.installFile(join(d.root, "bin", "ki-deck"), join(this.base, "bin", "ki-deck"), 0o755);
+    this.removeLeftovers();
+    if (!this.packaged) await this.inRepo(process.execPath, [join(d.root, "scripts", "build-kd-hook.mjs")]);
+    if (o.dry && !existsSync(kdHookBuild)) this.say(`  would install: ${join(this.base, "bin", kdHookName)}`);
+    else this.installFile(kdHookBuild, join(this.base, "bin", kdHookName), 0o755);
+    if (windows) {
+      // ki-deck.cmd runs ki-deck.mjs on a Node.js (the one on the PATH, Stream Deck's or Kiro's).
+      this.installFile(join(d.root, "bin", "ki-deck.mjs"), join(this.base, "bin", "ki-deck.mjs"), 0o644);
+      this.installFile(join(d.root, "bin", "ki-deck.cmd"), join(this.base, "bin", "ki-deck.cmd"), 0o755);
+    } else {
+      this.installFile(join(d.root, "bin", "ki-deck"), join(this.base, "bin", "ki-deck"), 0o755);
+    }
 
     this.step("Configuration");
     this.configure();
@@ -460,11 +551,13 @@ class Installer {
     } else {
       mkdirSync(this.hookDir, { recursive: true });
     }
-    this.installFile(join(d.root, "hooks", "ki-deck.json"), this.hookFile, 0o644);
+    const hooks = readFileSync(join(d.root, "hooks", "ki-deck.json"), "utf8");
+    this.installContent(windows ? windowsHookFile(hooks, this.base, d.home) : hooks, this.hookFile, 0o644);
     for (const other of this.otherHookFiles()) this.say(`  note: ${other} also hooks into Kiro; both run side by side`);
 
     this.step("Command line");
-    await this.linkCommand();
+    if (windows) await this.addToPath();
+    else await this.linkCommand();
 
     this.step("Stream Deck plugin");
     if (this.packaged) {
@@ -510,19 +603,23 @@ class Installer {
       chmodSync(file, 0o600);
     }
 
-    this.step("Optional extras");
-    if (which("terminal-notifier", d.env.PATH)) {
-      this.say("  terminal-notifier found: notifications will be clickable");
-    } else if (!o.yes && !o.dry && which("brew", d.env.PATH)) {
-      if (await this.confirm("  Install terminal-notifier with Homebrew so notifications focus the right window when clicked?")) {
-        await d.run("brew", ["install", "terminal-notifier"], { inherit: true });
+    if (p.offersNotifier) {
+      this.step("Optional extras");
+      if (which("terminal-notifier", d.env.PATH)) {
+        this.say("  terminal-notifier found: notifications will be clickable");
+      } else if (!o.yes && !o.dry && which("brew", d.env.PATH)) {
+        if (await this.confirm("  Install terminal-notifier with Homebrew so notifications focus the right window when clicked?")) {
+          await d.run("brew", ["install", "terminal-notifier"], { inherit: true });
+        }
+      } else {
+        this.say("  for clickable notifications: brew install terminal-notifier");
       }
-    } else {
-      this.say("  for clickable notifications: brew install terminal-notifier");
     }
 
     this.step("Checking the result");
     if (o.dry) this.say("  (skipped in a dry run)");
+    // On Windows the command is a .cmd; this installer's own Node runs what it starts.
+    else if (windows) await d.run(process.execPath, [join(this.base, "bin", "ki-deck.mjs"), "doctor"], { inherit: true, timeoutMs: 60_000 });
     else await d.run(join(this.base, "bin", "ki-deck"), ["doctor"], { inherit: true, timeoutMs: 60_000 });
 
     this.say(NEXT_STEPS);
@@ -635,7 +732,32 @@ class Installer {
   }
 
   socket() {
-    return join(this.base, "run", "bridge.sock");
+    return bridgeEndpoint(this.base, this.p.style === "windows" ? "win32" : "darwin");
+  }
+
+  /** A kd-hook that ran while it was replaced (Windows) was moved aside: remove it now. */
+  removeLeftovers() {
+    const bin = join(this.base, "bin");
+    if (this.o.dry || !existsSync(bin)) return;
+    for (const name of readdirSync(bin).filter((f) => /\.old-\d+$/.test(f))) {
+      try {
+        rmSync(join(bin, name), { force: true });
+      } catch {
+        // still running
+      }
+    }
+  }
+
+  /**
+   * Windows: puts the ki-deck folder on the user's PATH, so new terminals find `ki-deck`.
+   * Prints the folder to add by hand when that fails.
+   */
+  async addToPath() {
+    const bin = join(this.base, "bin");
+    const result = this.p.addToUserPath ? await this.p.addToUserPath(bin, this.o.dry) : "failed";
+    if (result === "present") this.say(`  ki-deck is on your PATH via ${bin}`);
+    else if (result === "added") this.say(this.o.dry ? `  would add ${bin} to your user PATH` : `  added ${bin} to your user PATH: new terminals find ki-deck`);
+    else this.say(`  ${WINDOWS_PATH_HINT}${bin}`);
   }
 
   /** Quits Stream Deck and waits for it to be gone. Fails when it does not quit. */

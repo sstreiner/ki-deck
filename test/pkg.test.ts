@@ -75,7 +75,8 @@ function fixture({ streamDeckRunning = false, quitRefused = false, receipt = fal
 
 const INSTALL = join(REPO, "scripts", "pkg", "install");
 
-describe("installer package scripts", () => {
+// The macOS package scripts are POSIX sh: not on Windows.
+describe.skipIf(process.platform === "win32")("installer package scripts", () => {
   it("refuses to write through a plugin linked from a repository, and changes nothing", () => {
     const f = fixture({ streamDeckRunning: true });
     const checkout = join(f.home, "checkout", "net.streiner.ki-deck.sdPlugin");
@@ -194,7 +195,7 @@ describe.runIf(process.platform === "darwin")("ki-deck profiles --replace --offl
   });
 });
 
-describe("uninstall after the installer package", () => {
+describe.skipIf(process.platform === "win32")("uninstall after the installer package", () => {
   it("removes the plugin the package put there, forgets the receipt and starts Stream Deck again", () => {
     const f = fixture({ streamDeckRunning: true, receipt: true });
     const base = f.installed();

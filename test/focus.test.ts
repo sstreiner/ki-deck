@@ -60,6 +60,38 @@ describe("planFocus", () => {
   });
 });
 
+describe("planFocus on Windows and Linux", () => {
+  const KIRO = "C:\\Users\\Me\\AppData\\Local\\Programs\\Kiro\\Kiro.exe";
+  const win = { kiroApp: KIRO };
+
+  it("hands an IDE chat's folder to the running Kiro.exe, and never starts Kiro without one", () => {
+    expect(planFocus(session("ide", { bundle: "dev.kiro.desktop" }, "C:\\Users\\Me\\shop"), [], win, undefined, "win32")).toEqual([[{ cmd: KIRO, args: ["C:\\Users\\Me\\shop"] }]]);
+    expect(planFocus(session("ide", {}, ""), [], win, undefined, "win32")).toEqual([]);
+    expect(planFocus(session("ide", {}), [], {}, undefined, "win32")).toEqual([]); // no Kiro.exe found
+  });
+
+  it("finds the Kiro window of kiro-cli in Kiro's terminal, in any case and separator", () => {
+    const s = session("cli", { bundle: "dev.kiro.desktop", term: "kiro" }, "c:\\users\\me\\shop\\api");
+    expect(planFocus(s, ["C:/Users/Me/shop", "C:\\Users\\Me\\other"], win, undefined, "win32")).toEqual([[{ cmd: KIRO, args: ["C:/Users/Me/shop"] }]]);
+  });
+
+  it("has no way to raise a Windows Terminal tab", () => {
+    expect(planFocus(session("cli", { termSession: "a-wt-guid" }, "C:\\x"), [], win, undefined, "win32")).toEqual([]);
+  });
+
+  it("opens a deck transcript in Kiro, else in its default app", () => {
+    const plan = planFocus(session("deck", {}), [], win, "C:\\Users\\Me\\.ki-deck\\deck\\s1.md", "win32");
+    expect(plan[0]).toEqual([{ cmd: KIRO, args: ["C:\\Users\\Me\\.ki-deck\\deck\\s1.md"] }]);
+    expect(plan[1]?.[0]?.cmd).toMatch(/powershell\.exe$/);
+    expect(plan[1]?.[0]?.env).toEqual({ KD_FILE: "C:\\Users\\Me\\.ki-deck\\deck\\s1.md" });
+  });
+
+  it("selects the tmux pane on Linux, without a bundle to activate", () => {
+    const plan = planFocus(session("cli", { tmuxPane: "%3" }), [], { tmux: "/usr/bin/tmux", kiroApp: "/usr/bin/kiro" }, undefined, "linux");
+    expect(plan).toEqual([[{ cmd: "/usr/bin/tmux", args: ["select-window", "-t", "%3"] }, { cmd: "/usr/bin/tmux", args: ["select-pane", "-t", "%3"] }]]);
+  });
+});
+
 describe("ideRootFor", () => {
   it("does not treat a name prefix as a parent folder", () => {
     expect(ideRootFor("/Users/me/shop-admin", ["/Users/me/shop"])).toBeUndefined();
@@ -102,7 +134,10 @@ describe("Companions", () => {
   });
 
   it("reads a hello defensively", () => {
-    expect(parseCompanionInfo({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop", 7, "relative"] })).toEqual({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop"] });
+    expect(parseCompanionInfo({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop", 7, "relative"] })).toEqual({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop"], features: [] });
+    // Only features the bridge knows are kept.
+    expect(parseCompanionInfo({ pid: 71769, version: "0.9.0", folders: [], features: ["usage", "run_anything", 7] })?.features).toEqual(["usage"]);
+    expect(parseCompanionInfo({ pid: 71769, version: "0.9.0", folders: [], features: "usage" })?.features).toEqual([]);
     expect(parseCompanionInfo({ pid: 1, folders: [] })).toBeUndefined();
     expect(parseCompanionInfo({ pid: "71769" })).toBeUndefined();
     expect(parseCompanionInfo(null)).toBeUndefined();

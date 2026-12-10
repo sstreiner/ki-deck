@@ -5,6 +5,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { endProcessTree } from "./system";
 
 export class AcpError extends Error {
   constructor(
@@ -59,7 +60,7 @@ export class AcpConnection {
   }
 
   static spawn(command: string, args: string[], env: NodeJS.ProcessEnv = process.env, handlers: AcpHandlers = {}): AcpConnection {
-    return new AcpConnection(spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"] }), handlers);
+    return new AcpConnection(spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }), handlers);
   }
 
   /**
@@ -106,7 +107,7 @@ export class AcpConnection {
     if (this.closed) return;
     this.failAll(new AcpError("connection closed"));
     this.child.stdin.end();
-    this.child.kill("SIGTERM");
+    endProcessTree(this.child);
   }
 
   private send(message: object): void {
