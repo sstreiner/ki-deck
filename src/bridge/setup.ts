@@ -16,7 +16,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { compareVersions, parseVersion } from "../companion/update";
-import { desktopOS, notification, parseAnswer, question, type DesktopOS } from "./desktop";
+import { desktopOS, dialogFailed, notification, parseAnswer, question, type DesktopOS } from "./desktop";
 import type { Logger } from "./logger";
 import type { Executables, RunResult } from "./system";
 
@@ -127,6 +127,11 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
     return join(this.dir, "scripts", "install.mjs");
   }
 
+  /** The package's kd-hook for this machine: what gets installed, and on Windows the dialog. */
+  private get shippedHook(): string {
+    return join(this.dir, "hooks", "bin", goTarget(this.os, this.options.arch ?? process.arch), kdHookName(this.os));
+  }
+
   /** The installer is running. */
   get running(): boolean {
     return this.busy;
@@ -167,9 +172,8 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
     const stamped = readText(join(base, "VERSION"));
     if (stamped) return parseVersion(this.version) && parseVersion(stamped) && compareVersions(this.version, stamped) > 0 ? "update" : "none";
     // Installs from before the VERSION stamp (macOS only): compare what they installed.
-    const shippedHook = join(this.dir, "hooks", "bin", goTarget(this.os, this.options.arch ?? process.arch), name);
     const files: Array<[string, string]> = [
-      [shippedHook, kdHook],
+      [this.shippedHook, kdHook],
       [join(this.dir, "bin", "ki-deck"), join(base, "bin", "ki-deck")],
       [join(this.dir, "hooks", "ki-deck.json"), hookFile],
     ];
@@ -215,14 +219,14 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
             "Nothing is gated: Kiro keeps asking exactly as before. Undo any time with: ki-deck uninstall",
           ].join("\n");
       const exec = this.options.exec ?? execLong;
-      const step = question("ki-deck", text, button, DIALOG_WAIT_S, this.os, this.options.bins?.zenity);
-      // No way to ask on this desktop (Linux without zenity): only a press on the Inbox key's
-      // Set up, which says what it does, installs.
-      const choice = step
-        ? parseAnswer(this.os, button, await exec(step.cmd, step.args, (DIALOG_WAIT_S + 30) * 1000, { ...this.options.env, ...step.env }))
-        : fromKey
-          ? "yes"
-          : "later";
+      // The package's own kd-hook asks on Windows: an installed one may be older than `_dialog`.
+      const tools = { kdHook: this.shippedHook, ...(this.options.bins?.zenity ? { zenity: this.options.bins.zenity } : {}) };
+      const step = question("ki-deck", text, button, DIALOG_WAIT_S, this.os, tools);
+      const answer = step ? await exec(step.cmd, step.args, (DIALOG_WAIT_S + 30) * 1000, { ...this.options.env, ...step.env }) : undefined;
+      if (answer && dialogFailed(this.os, answer)) this.options.log.warn(`setup: the question could not be shown (${answer.stderr.trim() || "no reason given"})`);
+      // No way to ask on this desktop (Linux without zenity, a blocked dialog): only a press on
+      // the Inbox key's Set up, which says what it does, installs.
+      const choice = answer && !dialogFailed(this.os, answer) ? parseAnswer(this.os, button, answer) : fromKey ? "yes" : "later";
       if (choice === "yes") {
         await this.install().catch((err: unknown) => this.options.log.warn(`setup: ${err instanceof Error ? err.message : String(err)}`));
       } else if (choice === "no") {

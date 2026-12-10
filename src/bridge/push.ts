@@ -161,6 +161,8 @@ export interface PusherOptions {
   fetch?: Fetch;
   /** Reads the time since the last input the way this desktop can (desktop.ts). */
   os?: DesktopOS;
+  /** Windows: the installed kd-hook.exe, which reads the idle time. */
+  kdHook?: string;
 }
 
 /** The same event for the same session is pushed at most once a minute. */
@@ -285,7 +287,7 @@ export class Pusher {
   /** Undefined when this desktop cannot tell (then pushes always go out). */
   private async idleSeconds(): Promise<number | undefined> {
     const os = this.options.os ?? "darwin";
-    const step = idleStep(os);
+    const step = idleStep(os, this.options.kdHook);
     if (!step) return undefined;
     const result = await this.options.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
     return result.ok ? parseIdle(os, result.stdout) : undefined;
