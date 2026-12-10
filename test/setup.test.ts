@@ -50,7 +50,8 @@ function fixture(answer = "Set up", installerOutput = "installed\n") {
     return { ok: true, stdout: "", stderr: "" };
   };
   // The macOS desktop on any OS: its commands are recorded, not run.
-  const setup = new Setup({ pluginDir, base, home, log: silentLogger, env: {}, node: NODE, exec, now: () => new Date(2026, 10, 11, 9, 30), platform: "darwin", arch: "arm64" });
+  // The log file is named in UTC: a UTC clock keeps the expected name the same in every timezone.
+  const setup = new Setup({ pluginDir, base, home, log: silentLogger, env: {}, node: NODE, exec, now: () => new Date(Date.UTC(2026, 10, 11, 8, 30)), platform: "darwin", arch: "arm64" });
   return { setup, ran, pluginDir, home, base };
 }
 

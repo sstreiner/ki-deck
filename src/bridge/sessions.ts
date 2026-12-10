@@ -2,7 +2,7 @@
 // Pure apart from the injected clock values and `isAlive`, so it is unit-tested directly.
 
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { pathBasename } from "./paths";
 import { categorize, summarize, type ToolCategory } from "./tools";
 
 /** Where a session runs. `deck`: a session the plugin itself started over ACP (src/bridge/deck.ts). */
@@ -415,7 +415,7 @@ export class SessionRegistry {
   private updateOrigin(s: Session, meta: HookMeta, cwd: string): void {
     if (cwd) {
       s.cwd = cwd;
-      s.workspace = basename(cwd) || cwd;
+      s.workspace = pathBasename(cwd) || cwd;
     }
     s.surface = meta.surface;
     const o = s.origin;

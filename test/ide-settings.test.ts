@@ -12,7 +12,9 @@ const workspace = join(home, "shop");
 const id = "sess_12345678-abcd";
 
 mkdirSync(workspace);
-const canonicalWorkspace = realpathSync(workspace);
+// The native realpath, as the bridge's fs/promises one: on Windows it also expands 8.3 names
+// (CI's temp folder is C:\Users\RUNNER~1\...), which the JS realpathSync leaves as they are.
+const canonicalWorkspace = realpathSync.native(workspace);
 
 const session = {
   id,
