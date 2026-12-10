@@ -94,7 +94,7 @@ describe("report and push through the bridge", () => {
   });
 
   it("pushes a waiting approval with its category only, never the file", async () => {
-    const link = new BridgeLink(paths.socket);
+    const link = new BridgeLink(paths.socket, paths.key);
     const pending = link.ask({
       sessionId: "sess_push",
       toolCallId: "toolu_push_1",

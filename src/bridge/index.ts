@@ -13,8 +13,9 @@ import { Companions, parseCompanionInfo, type CompanionConfigResult, type Config
 import { ConfigStore, type Config } from "./config";
 import { DeckHost, shortModelName, type Choice, type DeckAnswer, type DeckAsk, type DeckInit, type DeckView, type SessionSettingsView } from "./deck";
 import { desktopOS, openFile, type DesktopOS } from "./desktop";
-import { bridgeEndpoint } from "./endpoint";
+import { bridgeEndpoint, bridgeKeyFile } from "./endpoint";
 import { planFocus } from "./focus";
+import { TTY } from "./paths";
 import { IdeSettings } from "./ide-settings";
 import { Ledger } from "./ledger";
 import type { Logger } from "./logger";
@@ -31,6 +32,8 @@ import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageTi
 export interface BridgePaths {
   base: string;
   socket: string;
+  /** The secret that proves the bridge's answers (src/bridge/endpoint.ts). */
+  key: string;
   config: string;
   data: string;
   lockdown: string;
@@ -42,6 +45,7 @@ export function bridgePaths(base = process.env.KI_DECK_HOME || join(homedir(), "
     base,
     // A socket file, or a named pipe on Windows (src/bridge/endpoint.ts).
     socket: bridgeEndpoint(base),
+    key: bridgeKeyFile(base),
     config: join(base, "config.json"),
     data: join(base, "data"),
     lockdown: join(base, "lockdown"),
@@ -178,6 +182,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       log: this.log,
       now: () => new Date(this.now()),
       os: this.os,
+      ...(this.os === "win32" ? { kdHook: join(this.paths.base, "bin", "kd-hook.exe") } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
     this.notifier = new Notifier(() => this.settings, this.bins, this.run, () => new Date(this.now()), this.pusher, this.os);
@@ -302,6 +307,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         deck: (command, body) => this.onDeckCommand(command, body),
       },
       this.log,
+      this.paths.key,
     );
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? TICK_MS);
   }
@@ -444,8 +450,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     if (s.surface === "ide") return this.companions.send(s.id, s.cwd, { kind: "focus", sessionId: s.id });
     if (s.surface !== "cli" || s.origin.bundle !== KIRO_BUNDLE) return false;
     // The companion finds the terminal by its shell among the agent's ancestors (any OS), or by
-    // the tty (companions before 0.8.0 only know that one).
-    const tty = /^(ttys?\d{1,4}|pts\/\d{1,4})$/.test(s.origin.tty) ? s.origin.tty : "";
+    // the tty (companions before 0.9.0 only know that one).
+    const tty = TTY.test(s.origin.tty) ? s.origin.tty : "";
     const pids = s.origin.ancestors ?? [];
     if (!tty && pids.length === 0) return false;
     return this.companions.send(s.id, s.cwd, { kind: "terminal", tty, ...(pids.length ? { pids } : {}) });
