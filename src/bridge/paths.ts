@@ -6,6 +6,12 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 
+/**
+ * A terminal's device name under /dev: "ttys002" (macOS), "pts/3" (Linux). The bridge sends it
+ * to the companion, which finds Kiro's integrated terminal by it.
+ */
+export const TTY = /^(ttys?\d{1,4}|pts\/\d{1,4})$/;
+
 /** A Windows path: a drive letter or a UNC prefix. */
 export function isWindowsPath(p: string): boolean {
   return /^[A-Za-z]:([\\/]|$)/.test(p) || /^[\\/]{2}[^\\/]/.test(p);

@@ -1,11 +1,14 @@
-// Hands each permission ask Kiro shows to the plugin's bridge over its private Unix socket, and
+// Hands each permission ask Kiro shows to the plugin's bridge over its private Unix socket (a
+// named pipe on Windows, where every answer must prove it comes from this user's bridge), and
 // waits for the deck's decision. One held-open POST per ask, mirroring the gate's kd-hook flow:
 // the bridge merges the ask into the same approval model, and the reply says how the deck
 // answered. The request is aborted when Kiro resolves the ask (answered in its own dialog or
 // elsewhere), in which case the companion leaves the dialog to Kiro and answers nothing.
 
-import { request } from "node:http";
+import { request, type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import type { CompanionCommand, CompanionConfigResult, CompanionInfo, CompanionUsageResult, ConfigId } from "../bridge/companions";
+import { needsProof, NOT_OUR_BRIDGE, provenConnection } from "../bridge/endpoint";
+import { TTY } from "../bridge/paths";
 import type { PermissionAsk } from "./ask";
 
 export type { CompanionCommand };
@@ -16,10 +19,45 @@ export interface BridgeDecision {
   reason?: string;
 }
 
+export interface BridgeLinkOptions {
+  /** Talk only to a bridge that proves it is this user's; default on a named pipe. */
+  requireProof?: boolean;
+}
+
+export { NOT_OUR_BRIDGE };
+
 export class BridgeLink {
   private readonly inflight = new Map<string, AbortController>();
+  private readonly requireProof: boolean;
 
-  constructor(private readonly socketPath: string) {}
+  /** `keyFile`: the bridge's secret (src/bridge/endpoint.ts bridgeKeyFile), which proves it. */
+  constructor(
+    private readonly socketPath: string,
+    private readonly keyFile: string,
+    options: BridgeLinkOptions = {},
+  ) {
+    this.requireProof = options.requireProof ?? needsProof(socketPath);
+  }
+
+  /**
+   * POSTs `body` to the bridge. When the proof is required, the connection proves whose bridge
+   * it is before the body goes out (provenConnection), so another user's pipe neither reads nor
+   * answers anything. `onFail` gets every other outcome (unreachable, aborted, not ours) and may
+   * run more than once, so it must be idempotent.
+   */
+  private send(path: string, body: string, options: { signal?: AbortSignal; timeout?: number }, onAnswer: (res: IncomingMessage) => void, onFail: (reason: string) => void): ClientRequest {
+    const proven: RequestOptions["createConnection"] = (_options, connected) => {
+      provenConnection(this.socketPath, this.keyFile).then(
+        (socket) => connected(null, socket),
+        (error: Error) => connected(error, undefined as never),
+      );
+      return undefined;
+    };
+    const req = request({ socketPath: this.socketPath, path, method: "POST", headers: jsonHeaders(body), ...options, ...(this.requireProof ? { createConnection: proven } : {}) }, onAnswer);
+    req.on("error", (error) => onFail(error.message));
+    req.end(body);
+    return req;
+  }
 
   private static key(toolCallId: string, consentRound?: number): string {
     return `${toolCallId}:${consentRound ?? 0}`;
@@ -44,23 +82,18 @@ export class BridgeLink {
         if (this.inflight.get(key) === controller) this.inflight.delete(key);
         resolve(value);
       };
-      const req = request(
-        {
-          socketPath: this.socketPath,
-          path: "/v1/companion/ask",
-          method: "POST",
-          headers: jsonHeaders(body),
-          signal: controller.signal,
-        },
+      this.send(
+        "/v1/companion/ask",
+        body,
+        { signal: controller.signal },
         (res) => {
           let data = "";
           res.setEncoding("utf8");
           res.on("data", (chunk) => (data += chunk));
           res.on("end", () => done(res.statusCode === 200 ? parseDecision(data) : undefined));
         },
+        () => done(undefined), // unreachable bridge, an abort, or not this user's bridge
       );
-      req.on("error", () => done(undefined)); // unreachable bridge, or an abort
-      req.end(body);
     });
   }
 
@@ -112,27 +145,31 @@ export class BridgeLink {
       closed = true;
       handlers.onClose(reason);
     };
-    const req = request({ socketPath: this.socketPath, path: "/v1/companion/connect", method: "POST", headers: jsonHeaders(body) }, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        return close(`bridge answered ${res.statusCode}`);
-      }
-      handlers.onOpen();
-      let buffer = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk: string) => {
-        buffer += chunk;
-        for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
-          const command = parseCommand(buffer.slice(0, newline));
-          buffer = buffer.slice(newline + 1);
-          if (command) handlers.onCommand(command);
+    const req = this.send(
+      "/v1/companion/connect",
+      body,
+      {},
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return close(`bridge answered ${res.statusCode}`);
         }
-      });
-      res.on("end", () => close("bridge closed the stream"));
-      res.on("error", () => close("stream error"));
-    });
-    req.on("error", (error) => close(error.message));
-    req.end(body);
+        handlers.onOpen();
+        let buffer = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          buffer += chunk;
+          for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
+            const command = parseCommand(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+            if (command) handlers.onCommand(command);
+          }
+        });
+        res.on("end", () => close("bridge closed the stream"));
+        res.on("error", () => close("stream error"));
+      },
+      close,
+    );
     return () => {
       closed = true;
       req.destroy();
@@ -141,14 +178,17 @@ export class BridgeLink {
 
   private post(path: string, value: object): Promise<boolean> {
     return new Promise((resolve) => {
-      const body = JSON.stringify(value);
-      const req = request({ socketPath: this.socketPath, path, method: "POST", headers: jsonHeaders(body), timeout: 5000 }, (res) => {
-        res.resume();
-        resolve(res.statusCode === 204);
-      });
+      const req = this.send(
+        path,
+        JSON.stringify(value),
+        { timeout: 5000 },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode === 204);
+        },
+        () => resolve(false),
+      );
       req.on("timeout", () => req.destroy());
-      req.on("error", () => resolve(false));
-      req.end(body);
     });
   }
 }
@@ -160,8 +200,6 @@ function jsonHeaders(body: string): Record<string, string | number> {
   return { "content-type": "application/json", "content-length": Buffer.byteLength(body) };
 }
 
-/** A terminal device name: "ttys002" (macOS), "pts/3" (Linux). */
-export const TTY = /^(ttys?\d{1,4}|pts\/\d{1,4})$/;
 
 /** One line of the command stream. Unknown or malformed commands are skipped. */
 export function parseCommand(line: string): CompanionCommand | undefined {

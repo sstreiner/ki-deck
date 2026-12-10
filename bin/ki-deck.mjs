@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // @ts-check
-// ki-deck: configure and check the Kiro side of ki-deck. The command line on Windows, started by
-// ki-deck.cmd; macOS still uses bin/ki-deck (sh) until this one has been checked there.
+// ki-deck: configure and check the Kiro side of ki-deck, on macOS and Windows. Started by a
+// launcher that finds a Node.js: bin/ki-deck (sh) on macOS, bin/ki-deck.cmd on Windows.
 // One file with Node built-ins only: the installer copies it into ~/.ki-deck/bin as it is.
 // Run `ki-deck help` for the command list.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { homedir, release, version } from "node:os";
 import { basename, dirname, join, resolve, sep, win32 } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 const WIN = process.platform === "win32";
+const MAC = process.platform === "darwin";
 const HOME = homedir();
 const BASE = process.env.KI_DECK_HOME || join(HOME, ".ki-deck");
 const HOOK_FILE = join(HOME, ".kiro", "hooks", "ki-deck.json");
@@ -35,6 +37,12 @@ const SD_PLUGINS = WIN ? join(ROAMING, "Elgato", "StreamDeck", "Plugins") : join
 const PLUGIN_DIR = join(SD_PLUGINS, `${PLUGIN_UUID}.sdPlugin`);
 const SD_PROFILES = WIN ? join(ROAMING, "Elgato", "StreamDeck", "ProfilesV3") : join(HOME, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3");
 const KIRO_DIRS = [join(LOCAL, "Programs", "Kiro"), join(PROGRAM_FILES, "Kiro")];
+const SD_APP = "/Applications/Elgato Stream Deck.app";
+const KIRO_APPS = ["/Applications/Kiro.app", join(HOME, "Applications", "Kiro.app")];
+/** The uninstaller app the macOS installer package puts there (scripts/pkg/build.mjs). */
+const UNINSTALLER_APP = join(HOME, "Applications", "Uninstall ki-deck.app");
+/** Every folder the installer may link the command into (scripts/install/). */
+const LINK_DIRS = [join(HOME, ".local", "bin"), join(HOME, "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
 
 const USAGE = `Usage: ki-deck <command>
 
@@ -97,6 +105,65 @@ export function bridgeEndpoint(base, platform = process.platform) {
   return `\\\\.\\pipe\\ki-deck-${key}`;
 }
 
+/**
+ * Whether the answer to `nonce` came from the bridge that wrote `keyFile` (src/bridge/endpoint.ts:
+ * on a named pipe, another user could have taken the name while no bridge ran).
+ * @param {string} keyFile @param {string} nonce @param {unknown} proof
+ */
+export function provesBridge(keyFile, nonce, proof) {
+  let key;
+  try {
+    key = readFileSync(keyFile, "utf8").trim();
+  } catch {
+    return false;
+  }
+  const expected = createHmac("sha256", key).update(nonce).digest("hex");
+  // Only hex reaches the comparison: a Latin-1 header character can be two bytes.
+  return typeof proof === "string" && /^[0-9a-f]{64}$/.test(proof) && timingSafeEqual(Buffer.from(proof), Buffer.from(expected));
+}
+
+const NOT_OUR_BRIDGE = "the pipe did not prove it is this user's bridge";
+
+/**
+ * A connection to the bridge that proved itself (GET /v1/proof with a nonce) before the caller's
+ * request goes out on it. The same as src/bridge/endpoint.ts provenConnection.
+ * @param {string} endpoint @param {string} keyFile
+ * @returns {Promise<import("node:net").Socket>}
+ */
+export function provenConnection(endpoint, keyFile, timeoutMs = 5000) {
+  return new Promise((resolveSocket, reject) => {
+    const nonce = randomBytes(16).toString("hex");
+    const socket = connect(endpoint);
+    let head = Buffer.alloc(0);
+    /** @param {Error} error */
+    const fail = (error) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(error);
+    };
+    const timer = setTimeout(() => fail(new Error("the bridge did not answer in time")), timeoutMs);
+    /** @param {Buffer} chunk */
+    const onData = (chunk) => {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf("\r\n\r\n");
+      if (end < 0) {
+        if (head.length > 16 * 1024) fail(new Error(NOT_OUR_BRIDGE));
+        return;
+      }
+      clearTimeout(timer);
+      socket.off("data", onData);
+      socket.off("error", fail);
+      const [status, ...lines] = head.subarray(0, end).toString("latin1").split("\r\n");
+      const proof = lines.find((h) => h.toLowerCase().startsWith("x-kd-proof:"))?.slice("x-kd-proof:".length).trim();
+      if (!/^HTTP\/1\.1 204 /.test(status ?? "") || head.length !== end + 4 || !provesBridge(keyFile, nonce, proof)) return fail(new Error(NOT_OUR_BRIDGE));
+      resolveSocket(socket);
+    };
+    socket.on("data", onData);
+    socket.once("error", fail);
+    socket.write(`GET /v1/proof HTTP/1.1\r\nHost: localhost\r\nx-kd-nonce: ${nonce}\r\n\r\n`);
+  });
+}
+
 /** Kiro's folder name for a workspace (~/.kiro/workspace-roots/<key>). @param {string} path */
 export function kiroWorkspaceKey(path) {
   const windowsPath = /^[A-Za-z]:([\\/]|$)/.test(path) || /^[\\/]{2}[^\\/]/.test(path);
@@ -114,8 +181,23 @@ export function kiroWorkspaceKey(path) {
 function bridge(method, path, body, timeoutMs = 120_000) {
   return new Promise((done) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
+    /** @type {Record<string, string | number>} */
+    const headers = data === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(data) };
+    // A named pipe can be served by another user (see provesBridge): it must prove itself before
+    // anything is sent, and one that does not counts as no bridge.
+    /** @type {import("node:http").RequestOptions["createConnection"]} */
+    const proven = (_options, connected) => {
+      provenConnection(ENDPOINT, join(BASE, "run", "bridge.key")).then(
+        (socket) => connected(null, socket),
+        (/** @type {Error} */ error) => {
+          if (error.message === NOT_OUR_BRIDGE) process.stderr.write(`ki-deck: ${ENDPOINT} ${NOT_OUR_BRIDGE}; ignoring it\n`);
+          connected(error, /** @type {never} */ (undefined));
+        },
+      );
+      return undefined;
+    };
     const req = request(
-      { socketPath: ENDPOINT, path, method, timeout: timeoutMs, headers: data === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(data) } },
+      { socketPath: ENDPOINT, path, method, timeout: timeoutMs, headers, ...(ENDPOINT.startsWith("\\\\.\\pipe\\") ? { createConnection: proven } : {}) },
       (res) => {
         let text = "";
         res.setEncoding("utf8");
@@ -198,8 +280,18 @@ function writeAtomic(path, text) {
 function age(path) {
   const s = Math.round((Date.now() - statSync(path).mtimeMs) / 1000);
   if (s < 120) return `${s}s ago`;
-  if (s < 7200) return `${Math.round(s / 60)}m ago`;
-  return `${Math.round(s / 3600)}h ago`;
+  if (s < 7200) return `${Math.floor(s / 60)}m ago`;
+  return `${Math.floor(s / 3600)}h ago`;
+}
+
+/** POSIX: `dir` exists and only its owner may enter it (mode 700). @param {string} dir */
+function isPrivateDir(dir) {
+  try {
+    const st = statSync(dir);
+    return st.isDirectory() && (st.mode & 0o777) === 0o700;
+  } catch {
+    return false;
+  }
 }
 
 // ---- Programs --------------------------------------------------------------------------------
@@ -228,11 +320,19 @@ function which(name, extra = []) {
 
 const kiroExe = () => KIRO_DIRS.map((d) => join(d, "Kiro.exe")).find((p) => existsSync(p));
 
+/** macOS: Kiro's `kiro` command, else the same launcher inside Kiro.app. */
+const kiroCommand = () => which("kiro", KIRO_APPS.map((app) => join(app, "Contents", "Resources", "app", "bin", "code")));
+
 /**
- * Kiro's command line (what kiro.cmd runs): Kiro.exe as Node with Kiro's cli.js, without cmd.exe.
+ * Kiro's command line: `kiro` on macOS; on Windows what kiro.cmd runs, Kiro.exe as Node with
+ * Kiro's cli.js, without cmd.exe. True when it succeeded.
  * @param {string[]} args
  */
 function kiroCli(args) {
+  if (!WIN) {
+    const kiro = kiroCommand();
+    return kiro !== undefined && spawnSync(kiro, args, { stdio: "ignore", env: appEnv(), timeout: 120_000 }).status === 0;
+  }
   const exe = kiroExe();
   if (!exe) return false;
   const cli = join(exe, "..", "resources", "app", "out", "cli.js");
@@ -242,15 +342,34 @@ function kiroCli(args) {
   return spawnSync(exe, [cli, ...args], { stdio: "ignore", env, windowsHide: true, timeout: 120_000 }).status === 0;
 }
 
-/** Opens a file or URL in its default app. @param {string} target */
-function open(target) {
+/**
+ * The environment for an app this command starts. When Kiro's Electron runs this command as
+ * Node, the app must not start as Node too.
+ */
+function appEnv() {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+/**
+ * Opens a file or URL in its default app. macOS's open hands it to Launch Services and returns at
+ * once, so it runs to its end; the others start the app and are left running.
+ * @param {string} target @param {string[]} [options] for macOS's open: -t (text editor), -b (target is a bundle ID)
+ */
+function open(target, options = []) {
   if (WIN) {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) spawn(join(SYSTEM, "System32", "rundll32.exe"), ["url.dll,FileProtocolHandler", target], { detached: true, stdio: "ignore" }).unref();
     else spawn(join(SYSTEM, "explorer.exe"), [target], { detached: true, stdio: "ignore" }).unref();
+  } else if (MAC) {
+    spawnSync("open", [...options, target], { stdio: "ignore", env: appEnv(), timeout: 30_000 });
   } else {
-    spawn(process.platform === "darwin" ? "/usr/bin/open" : "xdg-open", [target], { detached: true, stdio: "ignore" }).unref();
+    spawn("xdg-open", [target], { detached: true, stdio: "ignore", env: appEnv() }).unref();
   }
 }
+
+/** macOS: an app's version from its Info.plist, "" when it is not there. @param {string} app */
+const appVersion = (app) => quiet("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", join(app, "Contents", "Info.plist")]);
 
 /** The version in a `reg query` answer for a program's uninstall entry. @param {string} displayName */
 function installedVersion(displayName) {
@@ -265,10 +384,15 @@ function installedVersion(displayName) {
   return "";
 }
 
+// macOS's own tools (pgrep, osascript, open, pkgutil, plutil, ps, sw_vers) are found on the
+// PATH, as the earlier sh command found them, so tests can stand in for them. Windows' come
+// from System32 by path.
+const SD_PROCESS = "Elgato Stream Deck.app/Contents/MacOS";
+
 const streamDeckRunning = () =>
   WIN
     ? quiet(join(SYSTEM, "System32", "tasklist.exe"), ["/FI", "IMAGENAME eq StreamDeck.exe", "/FO", "CSV", "/NH"]).toLowerCase().includes("streamdeck.exe")
-    : spawnSync("/usr/bin/pgrep", ["-f", "Elgato Stream Deck.app/Contents/MacOS"], { stdio: "ignore" }).status === 0;
+    : spawnSync("pgrep", ["-f", SD_PROCESS], { stdio: "ignore" }).status === 0;
 
 /** @param {number} ms */
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -277,7 +401,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 async function quitStreamDeck() {
   const taskkill = join(SYSTEM, "System32", "taskkill.exe");
   if (WIN) quiet(taskkill, ["/IM", "StreamDeck.exe"]);
-  else quiet("/usr/bin/osascript", ["-e", 'tell application id "com.elgato.StreamDeck" to quit']);
+  else quiet("osascript", ["-e", 'tell application id "com.elgato.StreamDeck" to quit']);
   for (let i = 0; i < 20 && streamDeckRunning(); i++) {
     if (WIN && i === 5) quiet(taskkill, ["/F", "/T", "/IM", "StreamDeck.exe"]);
     await sleep(1000);
@@ -285,11 +409,17 @@ async function quitStreamDeck() {
   return !streamDeckRunning();
 }
 
+/** macOS: ends a Stream Deck that did not quit when asked (as scripts/pkg/install/preinstall does). */
+async function terminateStreamDeck() {
+  quiet("pkill", ["-TERM", "-f", SD_PROCESS]);
+  for (let i = 0; i < 10 && streamDeckRunning(); i++) await sleep(1000);
+  return !streamDeckRunning();
+}
+
 function startStreamDeck() {
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE; // when Kiro.exe runs this command as Node
-  if (!WIN) spawn("/usr/bin/open", ["-b", "com.elgato.StreamDeck"], { detached: true, stdio: "ignore", env }).unref();
-  else if (existsSync(STREAM_DECK_EXE)) spawn(STREAM_DECK_EXE, [], { detached: true, stdio: "ignore", env }).unref();
+  if (WIN) {
+    if (existsSync(STREAM_DECK_EXE)) spawn(STREAM_DECK_EXE, [], { detached: true, stdio: "ignore", env: appEnv() }).unref();
+  } else open("com.elgato.StreamDeck", ["-b"]);
 }
 
 /** Dotted version `a` is at least `b`, comparing major and minor. @param {string} a @param {string} b */
@@ -352,6 +482,57 @@ async function cmdStatus() {
 }
 
 /**
+ * kiro-cli's chat engine: "v3" and so on, "" when unknown. JSON gives just the value; older
+ * kiro-cli only prints it as text, with the scope after it ("v3 (global)").
+ * @param {string} kiroCliExe
+ */
+function agentEngine(kiroCliExe) {
+  const json = quiet(kiroCliExe, ["settings", "chat.agentEngine", "--format", "json"]).replace(/["\s]/g, "");
+  if (/^v\d/.test(json)) return json;
+  const text = (quiet(kiroCliExe, ["settings", "chat.agentEngine"]).split(/\s+/)[0] ?? "").replace(/"/g, "");
+  return /^v\d/.test(text) ? text : "";
+}
+
+/** The companions' traces (run/companion-<extension host pid>.jsonl), newest first. */
+function companionTraces() {
+  const run = join(BASE, "run");
+  return (existsSync(run) ? readdirSync(run) : [])
+    .map((f) => ({ file: join(run, f), pid: Number(/^companion-(\d+)\.jsonl$/.exec(f)?.[1] ?? 0) }))
+    .filter((t) => t.pid > 1)
+    .map((t) => ({ ...t, mtime: statSync(t.file).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+}
+
+/** A process that is still a Kiro extension host (PIDs are reused). @param {number} pid */
+function isKiroWindow(pid) {
+  if (MAC) return quiet("ps", ["-o", "comm=", "-p", String(pid)]).includes("Kiro Helper");
+  if (WIN) return quiet(join(SYSTEM, "System32", "tasklist.exe"), ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]).toLowerCase().includes('"kiro.exe"');
+  return false;
+}
+
+/**
+ * What a companion trace says about its window: the companion version it started with, and the
+ * window's own folder (the first of its latest endpoints line; the rest are other windows').
+ * @param {string} file
+ */
+function readTrace(file) {
+  let version = "";
+  let folder = "";
+  for (const line of readText(file).split("\n")) {
+    if (!line.includes('"event":"started"') && !line.includes('"event":"endpoints"')) continue;
+    try {
+      /** @type {{ event?: unknown, version?: unknown, folders?: unknown }} */
+      const entry = JSON.parse(line);
+      if (entry.event === "started" && typeof entry.version === "string") version = entry.version;
+      if (entry.event === "endpoints" && Array.isArray(entry.folders) && typeof entry.folders[0] === "string") folder = entry.folders[0];
+    } catch {
+      // a line cut short while it was written
+    }
+  }
+  return { version, folder };
+}
+
+/**
  * The programs the hook file starts, with %USERPROFILE% (Windows) or $HOME (POSIX) expanded.
  * @param {string} json
  */
@@ -381,19 +562,21 @@ async function cmdDoctor() {
   if (WIN) {
     if (Number.parseInt(release(), 10) >= 10) pass(`${version()} (${release()})`);
     else fail(`Windows ${release()} (Windows 10 or later required)`);
+  } else if (MAC) {
+    const mac = quiet("sw_vers", ["-productVersion"]);
+    if (atLeast(mac, "13.0")) pass(`macOS ${mac}`);
+    else fail(`macOS ${mac || "(unknown version)"} (13 or later required)`);
   } else {
     pass(`${version()} (${release()})`);
   }
   pass(`Node.js ${process.versions.node} runs this command`);
 
   say("Stream Deck");
-  if (WIN) {
-    if (!existsSync(STREAM_DECK_EXE)) fail("Stream Deck app not found. Install it from https://www.elgato.com/downloads");
-    else {
-      const sd = installedVersion("Elgato Stream Deck");
-      if (!sd || atLeast(sd, "7.6")) pass(`Stream Deck ${sd || "installed"}`);
-      else fail(`Stream Deck ${sd} (the plugin needs 7.6 or later)`);
-    }
+  if (WIN || MAC) {
+    const sd = WIN ? (existsSync(STREAM_DECK_EXE) ? installedVersion("Elgato Stream Deck") || "installed" : "") : appVersion(SD_APP);
+    if (!sd) fail("Stream Deck app not found. Install it from https://www.elgato.com/downloads");
+    else if (sd === "installed" || atLeast(sd, "7.6")) pass(sd === "installed" ? "Stream Deck installed" : `Stream Deck ${sd}`);
+    else fail(`Stream Deck ${sd} (the plugin needs 7.6 or later)`);
     if (streamDeckRunning()) pass("Stream Deck is running");
     else warn("Stream Deck is not running");
   }
@@ -414,39 +597,57 @@ async function cmdDoctor() {
     }
     if (dir) pass(`Kiro IDE ${kv || "installed"}`);
     else warn("Kiro IDE not found");
+  } else if (MAC) {
+    const kv = KIRO_APPS.map(appVersion).find(Boolean);
+    if (kv) pass(`Kiro IDE ${kv}`);
+    else warn("Kiro IDE not found in /Applications");
   }
-  const kiroCliExe = which("kiro-cli", WIN ? [join(PROGRAM_FILES, "Kiro-Cli", "kiro-cli.exe")] : []);
+  const kiroCliExe = which("kiro-cli", WIN ? [join(PROGRAM_FILES, "Kiro-Cli", "kiro-cli.exe")] : MAC ? ["/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"] : []);
   if (kiroCliExe) {
     pass(quiet(kiroCliExe, ["--version"]).split(/\r?\n/)[0] || "kiro-cli");
     // Only the V3 engine runs global hooks; kiro-cli 3.0 chats on V2 unless told otherwise.
-    const engine = quiet(kiroCliExe, ["settings", "chat.agentEngine", "--format", "json"]).replace(/["\s]/g, "");
+    const engine = agentEngine(kiroCliExe);
     if (engine === "v3") pass("kiro-cli chat uses the V3 engine, which runs the hooks");
-    else warn(`kiro-cli chat uses the ${engine || "default V2"} engine, which ignores ~/.kiro/hooks. Run: kiro-cli settings chat.agentEngine v3`);
+    else warn(`kiro-cli chat uses the ${engine || "default V2"} engine, which ignores ~/.kiro/hooks. Run: kiro-cli settings chat.agentEngine v3 (or start chats with --agent-engine v3)`);
   } else {
     warn("kiro-cli not found (only needed for CLI sessions, deck sessions, and credits while no Kiro window is open)");
   }
   const companions = (existsSync(KIRO_EXTENSIONS) ? readdirSync(KIRO_EXTENSIONS) : []).filter((d) => d.startsWith(`${COMPANION_ID}-`));
   if (companions.length) {
-    const newest = companions.map((d) => d.slice(COMPANION_ID.length + 1).replace(/-.*$/, "")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1);
+    const newest = companions.map((d) => d.slice(COMPANION_ID.length + 1).replace(/-.*$/, "")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1) ?? "";
     pass(`companion extension installed (${COMPANION_ID} ${newest})`);
+    const traces = companionTraces();
+    if (traces[0]) pass(`companion observed Kiro ${age(traces[0].file)}`);
+    // Each open window keeps the companion it loaded; an older one may not pass prompts on.
+    for (const trace of traces.filter((t) => isKiroWindow(t.pid))) {
+      const { version: running, folder } = readTrace(trace.file);
+      const where = `the Kiro window ${folder ? `for ${basename(folder)} ` : ""}(extension host ${trace.pid})`;
+      if (running === newest) pass(`${where} runs the current companion`);
+      else warn(`${where} runs companion ${running || "0.2.0 or older"}, so its prompts, chat focus or context use may not reach the deck. Reload it: Command Palette -> Developer: Reload Window`);
+    }
     if (h && Array.isArray(h.companions)) {
       if (h.companions.length > 0) pass(`${h.companions.length} Kiro window(s) linked to the bridge: Session keys open their chat and show context use`);
       else warn("no Kiro window linked to the bridge: reload open Kiro windows (Command Palette -> Developer: Reload Window)");
     }
     if (h && Array.isArray(h.noHooks) && h.noHooks.length) {
-      warn(`Kiro runs no hooks for chats in: ${h.noHooks.join(", ")}. Reload that window (Command Palette -> Developer: Reload Window)`);
+      warn(
+        `Kiro runs no hooks for chats in: ${h.noHooks.join(", ")}. The deck shows them only while Kiro asks for approval. Kiro keeps hooks off in a window opened before its folder was trusted: reload that window (Command Palette -> Developer: Reload Window)`,
+      );
     }
   } else {
     warn("companion extension not installed (optional; lets the deck answer Kiro's own IDE prompts). Run the installer");
   }
 
   say("ki-deck");
-  if (existsSync(BASE)) pass(BASE);
-  else fail(`${BASE} missing`);
+  if (WIN) {
+    if (existsSync(BASE)) pass(BASE);
+    else fail(`${BASE} missing`);
+  } else if (isPrivateDir(BASE)) pass(`${BASE} (private)`);
+  else fail(`${BASE} missing or not mode 700`);
   // A gate hook whose program cannot start counts as "no opinion" for Kiro: check it runs.
   const kdVersion = existsSync(KD_HOOK) ? quiet(KD_HOOK, ["version"]) : "";
   if (kdVersion) pass(`kd-hook ${kdVersion}`);
-  else fail(`kd-hook missing or does not run (${KD_HOOK}): run the installer`);
+  else fail(`kd-hook missing, from before 0.14 (the sh one), or not running (${KD_HOOK}): run the installer`);
   if (!existsSync(HOOK_FILE)) {
     fail(`hook file missing: ${HOOK_FILE}`);
   } else {
@@ -479,11 +680,15 @@ async function cmdDoctor() {
     else warn(`${join(BASE, "bin")} is not on this terminal's PATH: open a new terminal (the installer added it to your user PATH)`);
   }
 
-  if (h && typeof h.push === "string") {
-    say("Optional");
-    if (h.push.startsWith("invalid")) warn(`push notifications: ${h.push}`);
-    else pass(`push notifications: ${h.push}`);
+  const push = h && typeof h.push === "string" ? h.push : "";
+  if (MAC || push) say("Optional");
+  if (MAC) {
+    if (which("terminal-notifier")) pass("terminal-notifier");
+    else warn("terminal-notifier not installed (brew install terminal-notifier) for clickable notifications");
   }
+  if (push === "off") pass("push notifications off (optional: notifications.push, then ki-deck push test)");
+  else if (push.startsWith("invalid")) warn(`push notifications: ${push}`);
+  else if (push) pass(`push notifications: ${push}`);
 
   say("");
   say(fails === 0 ? "No blocking problems." : `${fails} blocking problem(s).`);
@@ -492,7 +697,9 @@ async function cmdDoctor() {
 
 /** @param {string[]} args */
 function cmdPermissions(args) {
-  const input = resolve(args[0] ?? process.cwd());
+  // The current folder as the shell names it (a symlink stays one), which Kiro may have hashed.
+  const logical = !args[0] && process.env.PWD && existsSync(process.env.PWD) && realpathSync(process.env.PWD) === realpathSync(process.cwd()) ? process.env.PWD : undefined;
+  const input = resolve(args[0] ?? logical ?? process.cwd());
   if (!existsSync(input) || !statSync(input).isDirectory()) die(`not a directory: ${input}`);
   // Observed, not documented: Kiro names the folder after the first 16 hex chars of
   // sha256(workspace path), on Windows with "/" and in lowercase. Try the path as given and real.
@@ -779,13 +986,11 @@ function cmdTest() {
 function cmdConfig() {
   const file = join(BASE, "config.json");
   if (!existsSync(file)) die("no config yet. Run the installer first.");
-  const kiro = WIN ? kiroExe() : undefined;
-  if (kiro) {
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    spawn(kiro, [file], { detached: true, stdio: "ignore", env }).unref();
-  } else if (WIN) spawn(join(SYSTEM, "notepad.exe"), [file], { detached: true, stdio: "ignore" }).unref();
-  else open(file);
+  // In Kiro: Kiro.exe on Windows, the `kiro` command on macOS; else a text editor.
+  const kiro = WIN ? kiroExe() : MAC ? kiroCommand() : undefined;
+  if (kiro) spawn(kiro, [file], { detached: true, stdio: "ignore", env: appEnv() }).unref();
+  else if (WIN) spawn(join(SYSTEM, "notepad.exe"), [file], { detached: true, stdio: "ignore" }).unref();
+  else open(file, ["-t"]);
   return 0;
 }
 
@@ -811,6 +1016,19 @@ function removeFromUserPath() {
   say(`  took ${join(BASE, "bin")} off your user PATH`);
 }
 
+/** POSIX: removes the links to this command that the installer put on the PATH (and only those). */
+function removeCommandLinks() {
+  const target = join(BASE, "bin", "ki-deck");
+  for (const dir of LINK_DIRS) {
+    const link = join(dir, "ki-deck");
+    try {
+      if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) unlinkSync(link);
+    } catch {
+      // not there, or not ours to remove
+    }
+  }
+}
+
 /** The Windows installer's entry in Settings > Apps (scripts/win/installer.nsi knows the key too). */
 const INSTALLER_KEY = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${PLUGIN_UUID}`;
 const INSTALLER_EXE = "Uninstall ki-deck.exe";
@@ -824,13 +1042,27 @@ function installerEntry() {
   return { location: value("InstallLocation"), uninstaller: value("UninstallString").replace(/^"|"$/g, "") };
 }
 
+/** macOS: the installer package (make pkg) left its receipt, which names the plugin folder as its own. */
+const hasPkgReceipt = () => MAC && spawnSync("pkgutil", ["--volume", HOME, "--pkg-info", PLUGIN_UUID], { stdio: "ignore" }).status === 0;
+
+/** macOS: the package's uninstaller app, recognized by its bundle identifier; only that one is ever removed. */
+function uninstallerIsOurs() {
+  try {
+    if (!MAC || lstatSync(UNINSTALLER_APP).isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  return quiet("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(UNINSTALLER_APP, "Contents", "Info.plist")]) === `${PLUGIN_UUID}.uninstaller`;
+}
+
 /**
- * Removes the plugin folder the Windows installer put into Stream Deck. Stream Deck must not run
- * it meanwhile: quit it (as the installer does) and start it again afterwards if it was running.
+ * Removes the plugin folder an installer (the Windows one, or the macOS package) put into Stream
+ * Deck. Stream Deck must not run it meanwhile: quit it (as the installers do; on macOS ended
+ * after 20 s) and start it again afterwards if it was running.
  */
 async function removeInstalledPlugin() {
   const wasRunning = streamDeckRunning();
-  if (wasRunning && !(await quitStreamDeck())) {
+  if (wasRunning && !(await quitStreamDeck()) && !(MAC && (await terminateStreamDeck()))) {
     say(`Stream Deck did not quit, so the plugin stays in ${PLUGIN_DIR}; remove it in Stream Deck, Preferences, Plugins.`);
     return;
   }
@@ -870,6 +1102,8 @@ async function cmdUninstall(args) {
   // One from a double-clicked .streamDeckPlugin belongs to Stream Deck.
   const entry = installerEntry();
   const fromInstaller = !!entry && !linked && existsSync(PLUGIN_DIR) && win32.resolve(entry.location).toLowerCase() === win32.resolve(PLUGIN_DIR).toLowerCase();
+  const fromPkg = !linked && existsSync(PLUGIN_DIR) && hasPkgReceipt();
+  const uninstaller = uninstallerIsOurs();
   const companion = existsSync(KIRO_EXTENSIONS) && readdirSync(KIRO_EXTENSIONS).some((d) => d.startsWith(`${COMPANION_ID}-`));
   say("This removes:");
   say(`  ${HOOK_FILE}`);
@@ -877,7 +1111,9 @@ async function cmdUninstall(args) {
   if (purge) say(`  ${BASE} (config, event ledger, backups)`);
   if (linked) say("  the linked Stream Deck plugin");
   if (fromInstaller) say("  the Stream Deck plugin from the Windows installer (Stream Deck quits and starts again)");
+  if (fromPkg) say("  the Stream Deck plugin from the installer package (Stream Deck quits and starts again)");
   if (entry) say("  the Windows installer's entry in Settings > Apps, and its uninstaller");
+  if (uninstaller) say(`  ${UNINSTALLER_APP}`);
   if (companion) say("  the Kiro companion extension");
   if (!yes && !(await confirm("Continue?"))) {
     say("Nothing changed.");
@@ -887,7 +1123,7 @@ async function cmdUninstall(args) {
   if (linked) {
     unlinkSync(PLUGIN_DIR);
     say("Plugin unlinked. Quit and reopen Stream Deck to unload it.");
-  } else if (fromInstaller) {
+  } else if (fromInstaller || fromPkg) {
     await removeInstalledPlugin();
   } else if (existsSync(PLUGIN_DIR)) {
     // Keep the plugin from offering the setup again at every start (src/bridge/setup.ts).
@@ -895,12 +1131,22 @@ async function cmdUninstall(args) {
     if (existsSync(packaged)) writeFileSync(join(PLUGIN_DIR, "setup", ".declined"), readText(packaged));
     say("The plugin was installed from a package: remove it in Stream Deck, Preferences, Plugins.");
   }
+  // The macOS package installs for this user and leaves a receipt in ~/Library/Receipts: forget
+  // it, so the Mac no longer lists the package as installed.
+  if (hasPkgReceipt() && spawnSync("pkgutil", ["--volume", HOME, "--forget", PLUGIN_UUID], { stdio: "ignore" }).status === 0) say("Forgot the installer package's receipt.");
   if (companion) {
     if (kiroCli(["--uninstall-extension", COMPANION_ID])) say("Companion extension removed. Reload open Kiro windows to drop it.");
     else say(`Remove the companion extension in Kiro's Extensions view (${COMPANION_ID}).`);
   }
   if (WIN) removeFromUserPath();
   if (entry) removeInstallerEntry(entry);
+  // Last of the files the package installed. When this runs from that app, Node has already read
+  // this file, so removing the app does not stop it.
+  if (uninstaller) {
+    remove(UNINSTALLER_APP);
+    say(`Removed ${UNINSTALLER_APP}.`);
+  }
+  if (!WIN) removeCommandLinks();
   if (purge) remove(BASE);
   else {
     for (const p of ["bin", "run", "gated", "lockdown", "VERSION"]) remove(join(BASE, p));
@@ -941,7 +1187,7 @@ async function cmdDeck(args) {
     } else break;
   }
   let text = args.join(" ");
-  if (text === "-") text = readFileSync(0, "utf8");
+  if (text === "-") text = readFileSync(0, "utf8").replace(/\n+$/, ""); // as a shell's $(cat) reads it
   const session = typeof o.session === "string" ? { session: o.session } : {};
   switch (sub) {
     case "start": {

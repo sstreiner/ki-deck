@@ -19,9 +19,9 @@ import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
-import { bridgeEndpoint } from "../bridge/endpoint";
+import { bridgeEndpoint, bridgeKeyFile } from "../bridge/endpoint";
 import { optionOf, type PermissionAsk } from "./ask";
-import { BridgeLink, type CompanionCommand } from "./bridge-link";
+import { BridgeLink, NOT_OUR_BRIDGE, type CompanionCommand } from "./bridge-link";
 import { ContextPoller } from "./context";
 import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
 import { newerInstalled } from "./update";
@@ -40,7 +40,7 @@ const UPDATE_CHECK_MS = 60_000;
 /** A bridge without the command stream (plugin before 0.8.0) is asked again this rarely. */
 const OLD_BRIDGE_RETRY_MS = 60_000;
 
-const link = new BridgeLink(bridgeEndpoint(BASE));
+const link = new BridgeLink(bridgeEndpoint(BASE), bridgeKeyFile(BASE));
 
 let hub: HubClient | undefined;
 let endpoint: Endpoint | undefined;
@@ -48,6 +48,8 @@ let retry: ReturnType<typeof setTimeout> | undefined;
 let commandsRetry: ReturnType<typeof setTimeout> | undefined;
 let closeCommands: (() => void) | undefined;
 let commandsOpen = false;
+/** The last stream attempt met a pipe that did not prove it is this user's bridge. */
+let refusedForeign = false;
 let updateTimer: ReturnType<typeof setInterval> | undefined;
 let offeredReload: string | undefined;
 let stopped = false;
@@ -141,6 +143,9 @@ function openCommands(): void {
         closeCommands = undefined;
         commandsOpen = false;
         if (opened) log(`bridge stream ended: ${reason}`);
+        // Another user's pipe, once per streak: the trace shows it, and the retries stay quiet.
+        if (reason === NOT_OUR_BRIDGE && !refusedForeign) void trace({ event: "refused", reason });
+        refusedForeign = reason === NOT_OUR_BRIDGE;
         if (!stopped) commandsRetry = setTimeout(openCommands, reason.startsWith("bridge answered 404") ? OLD_BRIDGE_RETRY_MS : RETRY_MS);
       },
     },

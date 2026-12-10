@@ -37,7 +37,7 @@ const bridge = new Bridge({
   },
 });
 
-const link = new BridgeLink(paths.socket);
+const link = new BridgeLink(paths.socket, paths.key);
 
 /** An IDE chat as kd-hook reports it. */
 const IDE = { surface: "ide" as const, bundle: "dev.kiro.desktop", term: "", termSession: "", tmuxPane: "", tty: "", pid: 4321 };
@@ -214,7 +214,7 @@ describe("credits through a Kiro window", () => {
     writeFileSync(cliPaths.config, JSON.stringify({ notifications: { quietHours: "" } }));
     const cliBridge = new Bridge({ version: "test", logger: silentLogger, paths: cliPaths, bins: { kiroCli: join(cliHome, "kiro-cli") }, isAlive: () => true, platform: "darwin" });
     const kiroCli = vi.spyOn(UsageClient.prototype, "fetch").mockImplementation(async () => parseUsage({ ...GET_USAGE, data: { ...GET_USAGE.data, planName: "KIRO PRO MAX" } }));
-    const cliLink = new BridgeLink(cliPaths.socket);
+    const cliLink = new BridgeLink(cliPaths.socket, cliPaths.key);
     await cliBridge.start();
     try {
       expect(await cliBridge.usage.refresh()).toBe(true); // no window at all

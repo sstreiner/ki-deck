@@ -1,13 +1,15 @@
 // HTTP over a local stream (src/bridge/endpoint.ts): a Unix domain socket on macOS and Linux,
 // mode 0600 inside a 0700 directory, so only the current user can connect; a named pipe on
 // Windows, whose default ACL lets other users read but not write. There is no TCP listener and
-// no token. kd-hook also checks that the server runs as its own user before trusting a gate.
+// no token. A pipe's name can be taken by another user while no bridge runs, so clients check
+// whose bridge answers: kd-hook by the server's account, the companion and the command line by
+// the proof this server adds to every answer (src/bridge/endpoint.ts).
 
-import { chmod, mkdir, unlink } from "node:fs/promises";
+import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { dirname } from "node:path";
-import { isPipe } from "./endpoint";
+import { bridgeProof, isPipe, newBridgeKey, NONCE_HEADER, PROOF_HEADER } from "./endpoint";
 import type { Logger } from "./logger";
 import type { HookEvent, HookMeta } from "./sessions";
 
@@ -56,24 +58,39 @@ export interface BridgeServer {
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // file writes carry the whole file in tool_input
 
-export async function listen(socketPath: string, handlers: Handlers, log: Logger): Promise<BridgeServer> {
+/**
+ * `keyFile`: where this start's secret goes (src/bridge/endpoint.ts bridgeKeyFile), written
+ * before the first client can connect, so every answer can prove whose bridge sent it.
+ */
+export async function listen(socketPath: string, handlers: Handlers, log: Logger, keyFile: string): Promise<BridgeServer> {
   const pipe = isPipe(socketPath);
   if (!pipe) await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
   await removeStaleSocket(socketPath, pipe);
+  const key = newBridgeKey();
+  const pendingKey = await stageKey(keyFile, key);
 
   const server = createServer((req, res) => {
+    const proof = bridgeProof(key, header(req, NONCE_HEADER));
+    if (proof) res.setHeader(PROOF_HEADER, proof); // writeHead below keeps it
     route(req, res, handlers).catch((err: unknown) => {
       log.error(`bridge request failed: ${err instanceof Error ? err.message : String(err)}`);
       if (!res.headersSent) send(res, 500, "internal error");
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => {
-      server.off("error", reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    await unlink(pendingKey).catch(() => undefined); // a bridge that lost the address keeps the winner's key
+    throw err;
+  }
+  // Only now the key is this bridge's: the address is ours (a pipe's first instance is exclusive).
+  await rename(pendingKey, keyFile);
   if (!pipe) await chmod(socketPath, 0o600);
   log.info(`bridge listening on ${socketPath}`);
 
@@ -84,6 +101,17 @@ export async function listen(socketPath: string, handlers: Handlers, log: Logger
       if (!pipe) await unlink(socketPath).catch(() => undefined);
     },
   };
+}
+
+/**
+ * Writes this start's secret next to its file, readable by this user only (0600; on Windows,
+ * the profile's ACL). It replaces the file once the address is ours.
+ */
+async function stageKey(keyFile: string, key: string): Promise<string> {
+  await mkdir(dirname(keyFile), { recursive: true, mode: 0o700 });
+  const pending = `${keyFile}.${process.pid}.tmp`;
+  await writeFile(pending, `${key}\n`, { mode: 0o600 });
+  return pending;
 }
 
 /**
@@ -108,6 +136,9 @@ async function removeStaleSocket(socketPath: string, pipe: boolean): Promise<voi
 
 async function route(req: IncomingMessage, res: ServerResponse, handlers: Handlers): Promise<void> {
   const path = (req.url ?? "/").split("?")[0];
+  // Nothing but the proof header (added for every nonce): a client asks this first, on the
+  // connection it then sends its request on (src/bridge/endpoint.ts provenConnection).
+  if (req.method === "GET" && path === "/v1/proof") return void res.writeHead(204).end();
   if (req.method === "GET" && path === "/v1/health") return json(res, handlers.health());
   if (req.method === "GET" && path === "/v1/sessions") return json(res, handlers.sessions());
   if (req.method === "POST" && path === "/v1/hook") return handleHook(req, res, handlers);
