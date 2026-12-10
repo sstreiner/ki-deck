@@ -71,6 +71,7 @@ describe("ki-deck (Node)", () => {
     await ki("gate", "shell", "off");
     expect(readFileSync(paths.gated, "utf8")).toBe("mcp\n");
     expect((await ki("gate", "nope", "on")).code).toBe(1);
+    expect(await ki("profiles", "--offline")).toMatchObject({ code: 1, out: expect.stringContaining("--offline only works with --replace") });
 
     await ki("lockdown", "on");
     expect(existsSync(paths.lockdown)).toBe(true);

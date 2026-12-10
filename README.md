@@ -25,7 +25,7 @@ ki-deck is an independent project, not affiliated with or endorsed by Amazon or 
 
 | Requirement | Version | Needed for |
 |---|---|---|
-| macOS, or Windows | macOS 13 or later; Windows 10 or 11 | Everything. Windows support is new: [10.10](#1010-windows) says what is verified there |
+| macOS, or Windows | macOS 13 or later; Windows 10 or 11 | Everything. Windows support is new: [10.10](#1010-windows) says what is verified there, [10.11](#1011-windows-installer) covers its installer |
 | [Stream Deck app](https://www.elgato.com/downloads) | 7.6 or later | Running the plugin (7.6 brought the Neo infobar, which the plugin uses) |
 | A Stream Deck device, or the Stream Deck Mobile app | Mobile 2.0 or later, on iOS 15+ or Android 9+ | The keys. Virtual Stream Deck also works, but needs a physical device to unlock |
 | Kiro IDE, kiro-cli, or both | IDE 1.4 or later, CLI 3.x on the V3 engine | The sessions being tracked. `kiro-cli` 3.0 chats on its V2 engine by default, which ignores global hooks: run `kiro-cli settings chat.agentEngine v3` once (`doctor` checks this) |
@@ -36,6 +36,7 @@ ki-deck is an independent project, not affiliated with or endorsed by Amazon or 
 | `terminal-notifier` | Optional: `brew install terminal-notifier` | Notifications that focus the right window when clicked |
 | The ntfy or Pushover app on the phone | Optional | Push notifications when you are away from the Mac (5.2) |
 | Google Chrome (or Chromium, Edge, Brave) | Optional | `npm run handbook:pdf` |
+| `makensis` (NSIS) | Optional: `brew install makensis` | `make win` and `make release`: the Windows installer, built on the Mac (10.11) |
 
 `scripts/install.sh` checks these and tells you what is missing. `ki-deck doctor` re-checks the installation at any time.
 
@@ -920,7 +921,7 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 
 ### 10.9 Releases on GitHub
 
-`.github/scripts/release.sh` builds a tag with `make release` and publishes `ki-deck-<version>.pkg`, `net.streiner.ki-deck.streamDeckPlugin`, `HANDBOOK.pdf` and `SHA256SUMS` as its GitHub release. It runs the same on a Mac (`make publish`) and in `.github/workflows/release.yml`.
+`.github/scripts/release.sh` builds a tag with `make release` and publishes `ki-deck-<version>.pkg`, `ki-deck-<version>-setup.exe` (10.11), `net.streiner.ki-deck.streamDeckPlugin`, `HANDBOOK.pdf` and `SHA256SUMS` as its GitHub release. It runs the same on a Mac (`make publish`) and in `.github/workflows/release.yml`. One Mac builds every file: the Windows installer needs `makensis` (`brew install makensis`; the workflow installs it), which the script checks for first.
 
 1. `make version V=0.13.0`, commit, then tag with the release notes as the message: `git tag -a v0.13.0` (the first line becomes the release title, the rest its notes, followed by GitHub's generated ones).
 2. `git push origin main v0.13.0`.
@@ -931,7 +932,7 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 - GitHub access goes through `gh`. It uses `GH_TOKEN` when set, otherwise the `gh` account named like the repository's owner (logged in with `gh auth login`; it does not have to be the active one), otherwise the active account.
 - A local build uses `make.local`, so with the Developer ID identities and a notary profile there (10.8) the release is signed and notarized. Unsigned, the first open needs "Open Anyway", and the notes say so unless the tag's message already does.
 - The workflow only runs by hand for now (Actions > Release > Run workflow): with the tag empty it builds the chosen branch and keeps the files on the run, with a tag it publishes that tag. Releasing on every pushed tag is commented out at the top of the workflow. Standard GitHub-hosted runners are free in public repositories; in a private one, a macOS minute uses ten of the free plan's monthly minutes.
-- A release is still built on macOS: the `.pkg` and the signing of the macOS kd-hook builds need it. The same `.streamDeckPlugin` installs on Windows. `npm run package` also runs on Windows (for testing), but leaves the macOS builds of kd-hook unsigned.
+- A release is built on macOS: the `.pkg`, its uninstaller app and the signing of the macOS kd-hook builds need Apple's tools. Everything else would build anywhere: Go cross-compiles kd-hook for every OS, the zips are written in JavaScript, and makensis runs on macOS, Linux and Windows. `npm run package` and `node scripts/win/build.mjs` also run on Windows (for testing), but leave the macOS builds of kd-hook unsigned.
 
 ### 10.10 Windows
 
@@ -939,6 +940,7 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 
 | | macOS | Windows |
 |---|---|---|
+| Installer for end users | `ki-deck-<version>.pkg` (10.8) | `ki-deck-<version>-setup.exe` (10.11) |
 | Install from the repository | `scripts/install.sh` | `scripts\install.cmd` (Node 24 and Go on the PATH) |
 | Bridge address | `~/.ki-deck/run/bridge.sock` | `\\.\pipe\ki-deck-<hash>`; the other files are in `%USERPROFILE%\.ki-deck`, as in 10.5 |
 | Hook commands | `"$HOME/.ki-deck/bin/kd-hook" …` through `sh -c` | `"%USERPROFILE%\.ki-deck\bin\kd-hook.exe" …` through `cmd.exe`; the installer writes this hook file |
@@ -949,7 +951,23 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 | Stopping kiro-cli | SIGTERM | `taskkill /T`, so its agent process goes too |
 | Kiro's workspace key (IDE settings, `ki-deck permissions`) | sha256 of the real path | sha256 of the path with `/` and in lowercase |
 
-Checked on Windows Server 2022 with Kiro IDE 1.7.2, Stream Deck 8.0 and a Stream Deck MK.2: the build, the package, Elgato's validation and every test (the bridge on a named pipe with the real kd-hook, through `cmd.exe` as Kiro starts it; the installer with a fake platform, and replacing a running `kd-hook.exe`; the command through `ki-deck.cmd`, also with only `Kiro.exe` as Node), a real install (the plugin in the running Stream Deck, Kiro calling the global hooks, the companion linking its window), `ki-deck uninstall --purge`, which deletes the running `ki-deck.cmd` and still exits cleanly, and the toast, popup and idle time live. `ki-deck profiles --replace` is checked against the bundled layouts in a temporary folder, not yet with a real Stream Deck restart. Not tried yet: whether `Kiro.exe <folder>` raises a window from a background process (Windows may only flash it in the taskbar), kiro-cli on Windows and Windows on ARM.
+Checked on Windows Server 2022 with Kiro IDE 1.7.2, Stream Deck 8.0 and a Stream Deck MK.2: the build, the package, Elgato's validation and every test (the bridge on a named pipe with the real kd-hook, through `cmd.exe` as Kiro starts it; the installer with a fake platform, and replacing a running `kd-hook.exe`; the command through `ki-deck.cmd`, also with only `Kiro.exe` as Node), a real install (the plugin in the running Stream Deck, Kiro calling the global hooks, the companion linking its window), `ki-deck uninstall --purge`, which deletes the running `ki-deck.cmd` and still exits cleanly, `ki-deck profiles --replace` with a real Stream Deck restart, the Windows installer and its uninstaller (10.11), credits through a Kiro window with no kiro-cli installed, and the toast, popup and idle time live. Not tried yet: whether `Kiro.exe <folder>` raises a window from a background process (Windows may only flash it in the taskbar), kiro-cli on Windows and Windows on ARM.
+
+### 10.11 Windows installer
+
+**Built** (`make win`: `scripts/win/`). `dist/ki-deck-<version>-setup.exe` is the Windows counterpart of the macOS package (10.8), and the same Mac builds it: `scripts/win/build.mjs` unpacks `dist/net.streiner.ki-deck.streamDeckPlugin` and compiles `scripts/win/installer.nsi` with [NSIS](https://nsis.sourceforge.io)'s `makensis`, which runs on macOS (`brew install makensis`), Linux and Windows. Warnings fail the build. It installs for the current user only, with no administrator rights:
+
+1. It refuses when Stream Deck's plugin folder is a link to a repository checkout (a developer PC: update it with `scripts\install.cmd` instead) and changes nothing.
+2. It quits Stream Deck (`taskkill`, forced after 10 s), replaces `%APPDATA%\Elgato\StreamDeck\Plugins\net.streiner.ki-deck.sdPlugin\` as a whole, and copies `setup\PACKAGED` to `setup\.consented`.
+3. It writes `Uninstall ki-deck.exe` to `%LOCALAPPDATA%\Programs\ki-deck\` and lists ki-deck in Settings, Apps (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\net.streiner.ki-deck`).
+4. If a Stream Deck profile mentions the plugin, it runs `setup\bin\ki-deck.cmd profiles --replace --offline --yes`: the swap of `profiles --replace` (5.1), with backups, while Stream Deck is still quit. `ki-deck.cmd` finds Stream Deck's Node through `%USERPROFILE%\.ki-deck\run\node-path`, else Kiro's.
+5. It starts Stream Deck. The plugin finds the consent and sets up the Kiro side without the dialog, exactly as after the macOS package (10.8, steps 5 and 6).
+
+**Uninstalling.** Settings, Apps, ki-deck (or the uninstaller with `/S`) runs `ki-deck uninstall --yes`. That command, from a terminal too, recognizes an installer install by its entry: it removes the plugin folder (quitting Stream Deck and starting it again if it was running), the entry and the uninstaller, besides the hooks, the command, the PATH entry and the companion. Whatever is left when the command cannot run (no Node.js found) the uninstaller removes itself: the plugin folder, unless it is a link, the entry and its own file.
+
+Verified on Windows Server 2022 with Stream Deck 8.0 and an MK.2: the installer refuses next to a developer's link and leaves it and Stream Deck alone; a silent install (`/S`) replaces the plugin, restarts Stream Deck, and the plugin sets up the Kiro side by itself within 12 s, installs companion 0.9.0 and switches the device to the Kiro profile, whose earlier copy was updated offline with a backup; the uninstaller from Settings' entry and `ki-deck uninstall` from a terminal each remove all of it, keep `config.json`, data and backups, and restart Stream Deck. `test/win-installer.test.ts` compiles the installer where makensis is installed. Not tried yet: a build with makensis on a Mac, the installer's pages on screen (only silent runs), and Windows 10 or 11 on a desktop PC.
+
+**Signing.** The installer and `kd-hook.exe` are not signed yet, so SmartScreen warns about a downloaded installer ("More info", then "Run anyway"); the release notes say so. An Authenticode certificate (for example Azure Trusted Signing) and a signer that runs on a Mac, such as jsign, would remove that.
 
 ## 11. Repository layout
 
@@ -983,6 +1001,7 @@ ki-deck/
 │   ├── package.mjs                       builds dist/*.streamDeckPlugin with the Kiro side in its setup/ folder
 │   ├── pkg/                              the macOS package: build.mjs (make pkg, make notarize); install/ (preinstall, postinstall,
 │   │                                     distribution.xml, resources/, uninstaller.applescript and .entitlements)
+│   ├── win/                              the Windows installer: build.mjs (make win, with makensis) and installer.nsi
 │   ├── version.mjs                       sets the version in package.json, package-lock.json and the manifest (make version)
 │   └── build-companion.mjs               packs the Kiro companion extension into a .vsix
 ├── net.streiner.ki-deck.sdPlugin/   manifest.json, layouts/ (touch strip, infobar); imgs/, bin/, profiles/ and logs/ are generated

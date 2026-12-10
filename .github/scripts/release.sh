@@ -35,6 +35,8 @@ for arg in "$@"; do
 done
 
 command -v node >/dev/null 2>&1 || die "Node.js not found: install Node.js 24 or later"
+# The Windows installer (make win); checked now rather than after the tests.
+[ -n "${MAKENSIS:-}" ] || command -v makensis >/dev/null 2>&1 || die "makensis not found: brew install makensis (it builds the Windows installer)"
 version=$(node -p "require('./package.json').version")
 if [ "$publish" = 1 ] && [ -z "$tag" ]; then tag="v$version"; fi
 
@@ -94,7 +96,7 @@ fi
 say "building ${tag:-this checkout} (version $version)"
 (cd "$build" && npm ci --no-audit --no-fund && make clean && make release)
 
-files="ki-deck-$version.pkg net.streiner.ki-deck.streamDeckPlugin HANDBOOK.pdf SHA256SUMS"
+files="ki-deck-$version.pkg ki-deck-$version-setup.exe net.streiner.ki-deck.streamDeckPlugin HANDBOOK.pdf SHA256SUMS"
 if [ "$build" != "$REPO" ]; then
   mkdir -p dist
   for f in $files; do cp "$build/dist/$f" dist/; done
@@ -117,11 +119,17 @@ fi
 title=$(printf '%s\n' "$message" | sed -n '1p')
 notes=$(printf '%s\n' "$message" | sed '1d' | sed '/./,$!d')
 [ -n "$title" ] || title="ki-deck $version"
-[ -n "$notes" ] || notes="**Install:** open \`ki-deck-$version.pkg\` (installs for your user, no administrator password), or double-click \`net.streiner.ki-deck.streamDeckPlugin\` to install through Stream Deck. \`HANDBOOK.pdf\` explains every key; \`SHA256SUMS\` has the checksums."
+[ -n "$notes" ] || notes="**Install:** on a Mac, open \`ki-deck-$version.pkg\`; on Windows, run \`ki-deck-$version-setup.exe\`. Both install for your user, with no administrator password. Or double-click \`net.streiner.ki-deck.streamDeckPlugin\` (either system) to install through Stream Deck. \`HANDBOOK.pdf\` explains every key; \`SHA256SUMS\` has the checksums."
 if ! pkgutil --check-signature "dist/ki-deck-$version.pkg" >/dev/null 2>&1 && ! printf '%s\n' "$notes" | grep -q "Open Anyway"; then
   notes="$notes
 
 The package is not signed: macOS blocks it on the first try. Then choose **Open Anyway** in System Settings > Privacy & Security."
+fi
+# The Windows installer is not signed yet (scripts/win/build.mjs).
+if ! printf '%s\n' "$notes" | grep -q "Run anyway"; then
+  notes="$notes
+
+The Windows installer is not signed: if Windows says it protected your PC, choose **More info**, then **Run anyway**."
 fi
 gh release create "$tag" "$@" --verify-tag --title "$title" --notes "$notes" --generate-notes
 say "published release $tag"

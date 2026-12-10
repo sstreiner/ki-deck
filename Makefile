@@ -1,4 +1,5 @@
-# Build tool for ki-deck on macOS. `make help` lists the targets.
+# Build tool for ki-deck on macOS. `make help` lists the targets. A Mac builds every release file:
+# the plugin package (macOS and Windows), the macOS package, and the Windows installer (makensis).
 # The work lives in the npm scripts and scripts/*.mjs; this file only puts them in order, so a
 # Windows build can call the same scripts later (MULTIOS.md). Rules are written on one line
 # (`target: prerequisites ; recipe`) and need no tabs.
@@ -16,9 +17,10 @@ export SIGN_ID SIGN_APP_ID NOTARY_PROFILE
 VERSION := $(shell node -p "require('./package.json').version" 2>/dev/null)
 PLUGIN  := dist/net.streiner.ki-deck.streamDeckPlugin
 PKG     := dist/ki-deck-$(VERSION).pkg
+EXE     := dist/ki-deck-$(VERSION)-setup.exe
 
 .DEFAULT_GOAL := build
-.PHONY: help build check typecheck test validate install handbook plugin pkg notarize release publish version clean
+.PHONY: help build check typecheck test validate install handbook plugin pkg notarize win release publish version clean
 
 ## build      Icons, profiles, the plugin bundle and the companion .vsix (the default)
 build: ; npm run build && npm run companion
@@ -44,8 +46,11 @@ pkg: plugin ; node scripts/pkg/build.mjs
 ## notarize   Send the signed package to Apple, wait, staple it (needs SIGN_ID, SIGN_APP_ID, NOTARY_PROFILE)
 notarize: pkg ; node scripts/pkg/build.mjs notarize
 
-## release    check, plugin, package (notarized when NOTARY_PROFILE is set), handbook PDF, SHA256SUMS
-release: check $(if $(NOTARY_PROFILE),notarize,pkg) ; scripts/make-handbook.sh && cd dist && shasum -a 256 $(notdir $(PLUGIN)) $(notdir $(PKG)) HANDBOOK.pdf > SHA256SUMS && cat SHA256SUMS
+## win        dist/ki-deck-<version>-setup.exe, the Windows installer (needs makensis: brew install makensis)
+win: plugin ; node scripts/win/build.mjs
+
+## release    check, plugin, macOS package (notarized when NOTARY_PROFILE is set), Windows installer, handbook PDF, SHA256SUMS
+release: check $(if $(NOTARY_PROFILE),notarize,pkg) win ; scripts/make-handbook.sh && cd dist && shasum -a 256 $(notdir $(PLUGIN)) $(notdir $(PKG)) $(notdir $(EXE)) HANDBOOK.pdf > SHA256SUMS && cat SHA256SUMS
 
 ## publish    Build the tag v<version> in a clean worktree and publish it as a GitHub release (.github/scripts/release.sh)
 publish: ; .github/scripts/release.sh

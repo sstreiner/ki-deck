@@ -23,7 +23,11 @@ Every picture here is drawn by the plugin's own rendering code, so the keys on y
 
 ## 1. Install
 
-You need macOS 13 or later, or Windows 10 or 11, the [Stream Deck app](https://www.elgato.com/downloads) 7.6 or later, and Kiro IDE or kiro-cli (or both). On Windows, double-click the `.streamDeckPlugin` file (the `.pkg` is for macOS), or run `scripts\install.cmd` from the repository; the README's section 10.10 lists what differs there.
+You need macOS 13 or later, or Windows 10 or 11, the [Stream Deck app](https://www.elgato.com/downloads) 7.6 or later, and Kiro IDE or kiro-cli (or both). The steps below are for a Mac; Windows works the same way with its own files, and the README's sections 10.10 and 10.11 list what differs:
+
+- **Windows installer:** run `ki-deck-<version>-setup.exe`. It installs for your user only (no administrator rights), restarts Stream Deck, and the plugin sets up the Kiro side by itself. If Windows says it protected your PC (the installer is not signed yet), choose **More info**, then **Run anyway**. To remove it: Settings, Apps, ki-deck, or `ki-deck uninstall` in a new terminal.
+- **Plugin package:** double-click `net.streiner.ki-deck.streamDeckPlugin`, as on a Mac.
+- **From the repository:** `scripts\install.cmd`.
 
 **From the installer** (no Node.js needed): double-click `ki-deck-<version>.pkg` and click **Install**. It installs for your user only, so it asks for no administrator password. Stream Deck quits for a moment and starts again; the plugin then sets up the Kiro side by itself, without another dialog, and a notification says when it is done. Then Stream Deck asks, once per device, whether to install the Kiro profile: confirm. An update gives Kiro profiles you already have the new layouts by itself (backups in `~/.ki-deck/backups/`). Then do steps 2 and 3 below: a new chat in Kiro and a reload of open Kiro windows. If macOS says it cannot check the package for malicious software (an unsigned test build), open System Settings, Privacy & Security, and click **Open Anyway**.
 

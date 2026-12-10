@@ -7,6 +7,8 @@ set "KD_CLI=%~dp0ki-deck.mjs"
 set "KD_NODE="
 for %%N in (node.exe) do set "KD_NODE=%%~$PATH:N"
 if not defined KD_NODE if exist "%~dp0..\run\node-path" set /p KD_NODE=<"%~dp0..\run\node-path"
+rem The copy in a packaged plugin (setup\bin, run by the Windows installer) finds it in .ki-deck.
+if not defined KD_NODE if exist "%USERPROFILE%\.ki-deck\run\node-path" set /p KD_NODE=<"%USERPROFILE%\.ki-deck\run\node-path"
 if defined KD_NODE if not exist "%KD_NODE%" set "KD_NODE="
 if not defined KD_NODE if exist "%LOCALAPPDATA%\Programs\Kiro\Kiro.exe" set "KD_NODE=%LOCALAPPDATA%\Programs\Kiro\Kiro.exe"
 if not defined KD_NODE goto nonode
