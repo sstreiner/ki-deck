@@ -1,6 +1,6 @@
 {
   "name": "ki-deck",
-  "version": "0.13.3",
+  "version": "0.14.0",
   "private": true,
   "description": "Track and steer Kiro sessions from Elgato Stream Deck and Stream Deck Mobile.",
   "author": "sstreiner",
