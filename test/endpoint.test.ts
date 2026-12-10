@@ -9,6 +9,8 @@ import { bridgeEndpoint as cliEndpoint, hookPrograms, kiroWorkspaceKey as cliKey
 import { bridgeEndpoint as installerEndpoint } from "../scripts/install/core.mjs";
 import { bridgeEndpoint, isPipe } from "../src/bridge/endpoint";
 import { isAbsolutePath, isWithin, kiroWorkspaceKey, pathKey, samePath } from "../src/bridge/paths";
+import { goTarget as buildTarget, kdHookName as buildName } from "../scripts/build-kd-hook.mjs";
+import { goTarget as setupTarget, kdHookName as setupName } from "../src/bridge/setup";
 import { hookEnv, KD_HOOK } from "./support/kd-hook";
 
 // The same vectors are in native/kd-hook/endpoint_test.go.
@@ -40,6 +42,17 @@ describe("the bridge's address", () => {
     const base = join(KD_HOOK, "..", "some", "ki-deck");
     const printed = execFileSync(KD_HOOK, ["endpoint"], { env: hookEnv(base), encoding: "utf8" }).trim();
     expect(printed).toBe(bridgeEndpoint(base));
+  });
+});
+
+describe("kd-hook's build for a machine", () => {
+  // The plugin (src/bridge/setup.ts) cannot import the build script, which builds when it runs.
+  it("is named the same by the build and by the plugin that looks for it", () => {
+    for (const [platform, arch] of [["darwin", "arm64"], ["darwin", "x64"], ["win32", "x64"], ["win32", "arm64"], ["linux", "x64"]] as const) {
+      const [goos] = buildTarget(platform, arch);
+      expect(setupTarget(platform, arch)).toBe(buildTarget(platform, arch).join("-"));
+      expect(setupName(platform === "win32" ? "win32" : platform)).toBe(buildName(goos ?? ""));
+    }
   });
 });
 

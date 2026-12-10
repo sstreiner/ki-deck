@@ -28,7 +28,7 @@ const modeOf = (path: string) => statSync(path).mode & 0o777;
 interface FixtureOptions {
   /** A package's setup/ folder (default) or a repository checkout. */
   repo?: boolean;
-  /** Executables on the PATH besides curl and shasum (and Go in a checkout). */
+  /** Executables on the PATH (besides Go in a checkout). */
   tools?: string[];
   /** The Windows platform instead of macOS. */
   windows?: boolean;
@@ -63,7 +63,8 @@ function fixture({ repo = false, tools = ["kiro"], windows = false }: FixtureOpt
     write(join(src, "PACKAGED"), "0.11.0\n");
     write(join(src, "extension", "ki-deck-companion-0.5.0.vsix"), "zip");
   }
-  for (const tool of ["curl", "shasum", ...tools]) write(join(fakebin, tool), "#!/bin/sh\nexit 0\n", 0o755);
+  for (const tool of tools) write(join(fakebin, tool), "#!/bin/sh\nexit 0\n", 0o755);
+  mkdirSync(fakebin, { recursive: true });
   const localBin = join(home, ".local", "bin");
   mkdirSync(localBin, { recursive: true });
 
@@ -74,7 +75,7 @@ function fixture({ repo = false, tools = ["kiro"], windows = false }: FixtureOpt
   const platform: Platform = {
     style: windows ? "windows" : "posix",
     machine: windows ? "PC" : "Mac",
-    requiredTools: windows ? [] : ["curl", "shasum"],
+    requiredTools: [],
     kdHookTarget: () => (windows ? ["windows", "amd64"] : ["darwin", "arm64"]),
     offersNotifier: !windows,
     ...(windows
@@ -120,7 +121,7 @@ function fixture({ repo = false, tools = ["kiro"], windows = false }: FixtureOpt
 }
 
 /** The installer's own build of kd-hook in a checkout, before anything else it runs. */
-const buildsKdHook = (f: ReturnType<typeof fixture>) => [process.execPath, join(f.src, "scripts", "build-kd-hook.mjs")].join(" ");
+const buildsKdHook = (f: ReturnType<typeof fixture>, target = "darwin-arm64") => [process.execPath, join(f.src, "scripts", "build-kd-hook.mjs"), "--target", target].join(" ");
 
 // POSIX: symlinks, modes and sh scripts (the fake tools).
 describe.skipIf(process.platform === "win32")("install", () => {
@@ -131,7 +132,9 @@ describe.skipIf(process.platform === "win32")("install", () => {
 
     expect(readFileSync(join(f.base, "bin", "kd-hook"), "utf8")).toContain("kd-hook v2");
     expect(modeOf(join(f.base, "bin", "kd-hook"))).toBe(0o755);
-    expect(modeOf(join(f.base, "bin", "ki-deck"))).toBe(0o755);
+    expect(modeOf(join(f.base, "bin", "ki-deck"))).toBe(0o755); // the launcher
+    expect(modeOf(join(f.base, "bin", "ki-deck.mjs"))).toBe(0o644); // the command, which it runs on Node
+    expect(existsSync(join(f.base, "bin", "ki-deck.cmd"))).toBe(false);
     for (const dir of ["", "bin", "run", "data", "logs", "backups"]) expect(modeOf(join(f.base, dir))).toBe(0o700);
     expect(readFileSync(join(f.base, "config.json"), "utf8")).toBe('{ "default": true }\n');
     expect(modeOf(join(f.base, "config.json"))).toBe(0o600);
@@ -143,7 +146,7 @@ describe.skipIf(process.platform === "win32")("install", () => {
     const vsix = join(f.src, "extension", "ki-deck-companion-0.5.0.vsix");
     expect(f.ran.map((r) => [r.cmd, ...r.args])).toEqual([
       [join(f.fakebin, "kiro"), "--install-extension", vsix, "--force"],
-      [join(f.base, "bin", "ki-deck"), "doctor"],
+      [process.execPath, join(f.base, "bin", "ki-deck.mjs"), "doctor"], // on this installer's Node
     ]);
     expect(f.output()).toContain("Stream Deck plugin: installed from the package");
     expect(f.output()).toContain("Next steps");
@@ -156,7 +159,7 @@ describe.skipIf(process.platform === "win32")("install", () => {
     const again = fixture();
     Object.assign(f.deps, { out: again.deps.out });
     await install(["--yes"], f.deps);
-    expect(again.output().match(/up to date:/g)).toHaveLength(3);
+    expect(again.output().match(/up to date:/g)).toHaveLength(4); // kd-hook, the command and its launcher, the hook file
     expect(readdirSync(join(f.base, "backups"))).toEqual([]);
 
     const installed = join(f.base, "bin", "kd-hook");
@@ -227,7 +230,7 @@ describe.skipIf(process.platform === "win32")("install", () => {
   it("skips the companion when Kiro IDE is not installed", async () => {
     const f = fixture({ tools: [] });
     await install(["--yes"], f.deps);
-    expect(f.ran.map((r) => r.args[0])).toEqual(["doctor"]);
+    expect(f.ran.map((r) => r.args.at(-1))).toEqual(["doctor"]);
     expect(f.output()).toContain("skipped (Kiro IDE not found");
   });
 
@@ -311,6 +314,15 @@ describe.skipIf(process.platform === "win32")("install", () => {
     expect(f.ran[1]!.options).toMatchObject({ cwd: f.src, inherit: true });
     expect(f.output()).toContain("Stream Deck is not running: open it to load the plugin");
     expect(readFileSync(join(f.base, "VERSION"), "utf8")).toBe("0.11.0\n");
+  });
+
+  it("builds and installs kd-hook for the target the platform names, not this Node's arch (Rosetta)", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm"] });
+    write(join(f.src, "hooks", "bin", "darwin-amd64", "kd-hook"), "kd-hook v2 for Intel\n", 0o755);
+    f.platform.kdHookTarget = () => ["darwin", "amd64"]; // what sysctl says, whatever process.arch is
+    await install(["--yes", "--skip-plugin"], f.deps);
+    expect(f.ran.map((r) => [r.cmd, ...r.args].join(" "))[0]).toBe(buildsKdHook(f, "darwin-amd64"));
+    expect(readFileSync(join(f.base, "bin", "kd-hook"), "utf8")).toBe("kd-hook v2 for Intel\n"); // the build it named
   });
 
   it("restarts Stream Deck when streamdeck restart does not load the new build", async () => {
@@ -440,8 +452,10 @@ describe.skipIf(process.platform === "win32")("ki-deck uninstall", () => {
     const homeBin = join(f.home, "bin");
     mkdirSync(homeBin);
     symlinkSync(join(f.base, "bin", "ki-deck"), join(homeBin, "ki-deck"));
+    // The launcher runs ki-deck.mjs on the first node on the PATH: this test's own.
+    symlinkSync(process.execPath, join(f.fakebin, "node"));
     const result = spawnSync("/bin/sh", [join(REPO, "bin", "ki-deck"), "uninstall", "--yes"], {
-      env: { HOME: f.home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+      env: { HOME: f.home, PATH: `${f.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin` },
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
     });
@@ -460,10 +474,8 @@ describe.runIf(process.platform === "darwin")("install.mjs end to end", () => {
       mkdirSync(dirname(join(f.src, "scripts", file)), { recursive: true });
       copyFileSync(join(REPO, "scripts", file), join(f.src, "scripts", file));
     }
-    // Real curl and shasum from /usr/bin and a fake kiro. The login shell answers with the system
-    // PATH only, so the test never links into a real folder such as /usr/local/bin.
-    rmSync(join(f.fakebin, "curl"));
-    rmSync(join(f.fakebin, "shasum"));
+    // A fake kiro. The login shell answers with the system PATH only, so the test never links
+    // into a real folder such as /usr/local/bin.
     write(join(f.fakebin, "zsh"), '#!/bin/sh\nshift\nexec /bin/sh -c "$1"\n', 0o755);
     const result = spawnSync(process.execPath, [join(f.src, "scripts", "install.mjs"), "--yes"], {
       env: { HOME: f.home, PATH: `${f.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin`, SHELL: join(f.fakebin, "zsh") },

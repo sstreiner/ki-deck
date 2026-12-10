@@ -2,8 +2,10 @@
 // @ts-check
 // Builds kd-hook, the Go hook client (native/kd-hook), into hooks/bin/<goos>-<goarch>/.
 //
-//   node scripts/build-kd-hook.mjs          this machine's build (npm run build)
-//   node scripts/build-kd-hook.mjs --all    every OS and architecture ki-deck ships (npm run package)
+//   node scripts/build-kd-hook.mjs                       this machine's build (npm run build)
+//   node scripts/build-kd-hook.mjs --target darwin-arm64  one target (the installer names the
+//                                                         machine's, also when Node runs under Rosetta)
+//   node scripts/build-kd-hook.mjs --all                 every OS and architecture ki-deck ships (npm run package)
 //
 // Static (CGO_ENABLED=0), reproducible (-trimpath, no build ID or VCS stamp) and stamped with
 // package.json's version. Needs Go (https://go.dev/dl/); go.mod pins the toolchain, which Go
@@ -64,7 +66,13 @@ export function buildKdHook({ goos, goarch, out = kdHookPath(goos, goarch), tags
 }
 
 if (process.argv[1] && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
-  const targets = process.argv.includes("--all") ? TARGETS : [goTarget(process.platform, process.arch)];
+  const named = process.argv[process.argv.indexOf("--target") + 1];
+  const target = process.argv.includes("--target") ? TARGETS.find(([goos, goarch]) => `${goos}-${goarch}` === named) : undefined;
+  if (process.argv.includes("--target") && !target) {
+    console.error(`kd-hook: unknown target '${named ?? ""}' (one of ${TARGETS.map((t) => t.join("-")).join(", ")})`);
+    process.exit(1);
+  }
+  const targets = process.argv.includes("--all") ? TARGETS : [target ?? goTarget(process.platform, process.arch)];
   try {
     for (const [goos, goarch] of targets) {
       const file = buildKdHook({ goos: /** @type {string} */ (goos), goarch: /** @type {string} */ (goarch) });

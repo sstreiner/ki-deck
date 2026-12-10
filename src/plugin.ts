@@ -116,7 +116,8 @@ streamDeck.devices.onDeviceDidConnect((ev) => {
 bridge
   .start()
   // The ki-deck command runs on a Node; without one on the PATH it takes this one, Stream
-  // Deck's own, whose folder changes when Stream Deck updates it (bin/ki-deck.cmd).
+  // Deck's own, whose folder changes when Stream Deck updates it (its launchers bin/ki-deck and
+  // bin/ki-deck.cmd read this file).
   .then(() => writeFile(join(bridge.paths.base, "run", "node-path"), process.execPath).catch(() => undefined))
   .catch((err: unknown) => {
     streamDeck.logger.error(`bridge did not start: ${err instanceof Error ? err.message : String(err)}`);

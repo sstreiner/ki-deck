@@ -47,6 +47,9 @@ function fixture({ streamDeckRunning = false, quitRefused = false, receipt = fal
   write(join(fakebin, "pkill"), `#!/bin/sh\necho "pkill $*" >> "${log}"\nrm -f "${running}"\n`, 0o755);
   write(join(fakebin, "open"), `#!/bin/sh\necho "open $*" >> "${log}"\n`, 0o755);
   write(join(fakebin, "sleep"), "#!/bin/sh\nexit 0\n", 0o755);
+  // The command's launcher runs ki-deck.mjs on the node it finds first on the PATH: this one.
+  mkdirSync(fakebin, { recursive: true });
+  symlinkSync(process.execPath, join(fakebin, "node"));
   write(
     join(fakebin, "pkgutil"),
     `#!/bin/sh\necho "pkgutil $*" >> "${log}"\ncase "$*" in *--forget*) rm -f "${receiptFile}" ;; esac\n[ -e "${receiptFile}" ] || case "$*" in *--forget*) exit 0 ;; *) exit 1 ;; esac\n`,
@@ -264,7 +267,8 @@ describe.skipIf(process.platform === "win32")("uninstall after the installer pac
     f.installed();
     const app = uninstallerApp(f.home, "net.streiner.ki-deck.uninstaller");
     const command = join(app, "Contents", "Resources", "ki-deck");
-    copyFileSync(join(REPO, "bin", "ki-deck"), command);
+    copyFileSync(join(REPO, "bin", "ki-deck"), command); // the launcher, and the command next to it, as scripts/pkg/build.mjs packs them
+    copyFileSync(join(REPO, "bin", "ki-deck.mjs"), join(app, "Contents", "Resources", "ki-deck.mjs"));
     // `do shell script` runs with this PATH and without KI_DECK_HOME.
     const result = spawnSync("/bin/sh", [command, "uninstall", "--yes"], { env: { ...f.env, PATH: `${join(f.root, "fakebin")}:/usr/bin:/bin:/usr/sbin:/sbin` }, encoding: "utf8" });
     expect(result.status).toBe(0);

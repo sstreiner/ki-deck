@@ -35,8 +35,8 @@ export function macos(home, env, { probeTimeoutMs = 10_000 } = {}) {
   return {
     style: "posix",
     machine: "Mac",
-    // The ki-deck command (sh) talks to the bridge with curl and hashes paths with shasum.
-    requiredTools: ["curl", "shasum"],
+    // The command is Node (ki-deck.mjs) and kd-hook a program of its own: nothing else to have.
+    requiredTools: [],
     offersNotifier: true,
 
     // The Mac's own architecture, also when this Node runs under Rosetta: the arm64 kd-hook
