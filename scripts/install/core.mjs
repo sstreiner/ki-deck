@@ -28,7 +28,7 @@ export const WINDOWS_PATH_HINT = "add this folder to your user PATH: ";
 
 /**
  * Where the bridge listens for the ki-deck folder `base`: the same rule as
- * src/bridge/endpoint.ts and native/kd-hook/endpoint.go (test/endpoint.test.ts).
+ * src/bridge/endpoint.ts and hooks/kd-hook/endpoint.go (test/endpoint.test.ts).
  * @param {string} base
  * @param {NodeJS.Platform} [platform]
  */
@@ -560,7 +560,7 @@ class Installer {
     } else {
       this.say(`  ${this.base}/bin/kd-hook and ${this.base}/bin/ki-deck (with ki-deck.mjs, run by Node.js)`);
     }
-    if (!this.packaged) this.say("    kd-hook is built from native/kd-hook with Go first");
+    if (!this.packaged) this.say("    kd-hook is built from hooks/kd-hook with Go first");
     this.say(`  ${join(this.base, "config.json")} (only if it does not exist yet)`);
     if (o.gate) this.say(`  gated categories: ${o.gate.join(" ") || "none"}`);
     else this.say("  gated categories: unchanged (none on a fresh install, so Kiro prompts exactly as before)");

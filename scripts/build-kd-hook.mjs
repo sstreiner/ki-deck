@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // @ts-check
-// Builds kd-hook, the Go hook client (native/kd-hook), into hooks/bin/<goos>-<goarch>/.
+// Builds kd-hook, the Go hook client (hooks/kd-hook), into hooks/bin/<goos>-<goarch>/.
 //
 //   node scripts/build-kd-hook.mjs                       this machine's build (npm run build)
 //   node scripts/build-kd-hook.mjs --target darwin-arm64  one target (the installer names the
@@ -17,7 +17,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SOURCE = join(REPO, "native", "kd-hook");
+const SOURCE = join(REPO, "hooks", "kd-hook");
 export const OUT = join(REPO, "hooks", "bin");
 
 /** Everything the package carries: [goos, goarch]. */

@@ -34,13 +34,13 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: native/kd-hook/go.mod
-          cache-dependency-path: native/kd-hook/go.sum
+          go-version-file: hooks/kd-hook/go.mod
+          cache-dependency-path: hooks/kd-hook/go.sum
 
       - run: npm ci
       - run: npm run typecheck
       - name: kd-hook
-        working-directory: native/kd-hook
+        working-directory: hooks/kd-hook
         run: |
           go vet ./...
           go test ./...

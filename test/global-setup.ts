@@ -1,4 +1,4 @@
-// Builds a test build of kd-hook (native/kd-hook, `-tags kdtest`) once per test run, for the
+// Builds a test build of kd-hook (hooks/kd-hook, `-tags kdtest`) once per test run, for the
 // tests that run it against a real bridge (test/support/kd-hook.ts). Needs Go.
 
 import { mkdtempSync, rmSync } from "node:fs";

@@ -1,4 +1,4 @@
-module github.com/sstreiner/ki-deck/native/kd-hook
+module github.com/sstreiner/ki-deck/hooks/kd-hook
 
 go 1.26.0
 

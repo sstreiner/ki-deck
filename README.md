@@ -29,7 +29,7 @@ ki-deck is an independent project, not affiliated with or endorsed by Amazon or 
 | [Stream Deck app](https://www.elgato.com/downloads) | 7.6 or later | Running the plugin (7.6 brought the Neo infobar, which the plugin uses) |
 | A Stream Deck device, or the Stream Deck Mobile app | Mobile 2.0 or later, on iOS 15+ or Android 9+ | The keys. Virtual Stream Deck also works, but needs a physical device to unlock |
 | Kiro IDE, kiro-cli, or both | IDE 1.4 or later, CLI 3.x on the V3 engine | The sessions being tracked. `kiro-cli` 3.0 chats on its V2 engine by default, which ignores global hooks: run `kiro-cli settings chat.agentEngine v3` once (`doctor` checks this) |
-| [Go](https://go.dev/dl/) | `native/kd-hook/go.mod` pins the version; Go fetches it | Building kd-hook, the hook client, from the repository (`npm run build` does it). Not needed for the packaged `.streamDeckPlugin`, which carries kd-hook for every OS |
+| [Go](https://go.dev/dl/) | `hooks/kd-hook/go.mod` pins the version; Go fetches it | Building kd-hook, the hook client, from the repository (`npm run build` does it). Not needed for the packaged `.streamDeckPlugin`, which carries kd-hook for every OS |
 | Node.js and npm | Node 24 or later | `scripts/install.sh` from the repository: it runs the installer and builds the plugin (`--skip-plugin` builds nothing, but still runs on Node). Not needed for the packaged `.streamDeckPlugin`; Stream Deck runs the plugin and its setup on its own bundled Node 24 |
 | Kiro's `kiro` command | Optional: Kiro, Command Palette, "Shell Command: Install 'kiro' command in PATH" | Installing the companion extension (Kiro's own prompts, context use, chat focus). Without the command, the installer uses the same launcher inside `Kiro.app` |
 | `terminal-notifier` | Optional: `brew install terminal-notifier` | Notifications that focus the right window when clicked |
@@ -164,7 +164,7 @@ flowchart LR
 
 Components:
 
-1. `kd-hook`: a small Go program (`native/kd-hook`, one source for macOS, Windows and Linux) that every Kiro hook calls. Observer calls return at once and print nothing. Gate calls wait for your decision.
+1. `kd-hook`: a small Go program (`hooks/kd-hook`, one source for macOS, Windows and Linux) that every Kiro hook calls. Observer calls return at once and print nothing. Gate calls wait for your decision.
 2. Bridge: a TypeScript module inside the Stream Deck plugin's Node.js process, with no Stream Deck dependency of its own (`src/bridge/`). **Built:** session registry, attention (Inbox), approval queue, event ledger, focus, notifier with optional push, config with live reload, usage monitor, activity report, ACP host for deck sessions, one-click setup for the packaged plugin. It serves HTTP on `~/.ki-deck/run/bridge.sock` (mode `0600`), on Windows on the named pipe `\\.\pipe\ki-deck-<hash of the ki-deck folder>` (`src/bridge/endpoint.ts`): `POST /v1/hook` for kd-hook; `POST /v1/companion/ask` (native prompts), `POST /v1/companion/context` (context use) and `POST /v1/companion/connect` (a held-open command stream per Kiro window, one JSON line per command) for the companion; `GET /v1/deck` and `POST /v1/deck/<command>` for `ki-deck deck`; `POST /v1/report` and `POST /v1/push/test` for `ki-deck report` and `push test`; and `GET /v1/health` and `GET /v1/sessions` for `doctor` and debugging.
 3. Stream Deck actions: keys, dials and the Neo infobar. One plugin serves hardware, Mobile and Virtual Stream Deck, because all of them run plugins on the Mac.
 4. Kiro companion extension (optional, `extension/`): every IDE window runs its own extension host. **Built:** it connects to the window's agent hub as an observer, hands Kiro's own approval prompts to the bridge so the deck answers them, reports how full each chat's context window is, shows the chat (or the integrated terminal) of a pressed Session key, and reads the account's credits from the window's agent, so the Usage key needs no kiro-cli (7.4, 5.7). Planned: allow-listed steering commands.
@@ -628,7 +628,7 @@ Notes:
 - `SessionEnd` is left out for now because only CLI V3 has it and the IDE may reject the file. CLI sessions leave the deck when kiro-cli exits instead (the bridge watches the harness process).
 - Global hooks in `~/.kiro/hooks/` reach Kiro IDE sessions (confirmed on Kiro IDE 1.4.121 with `ki-deck doctor`), so no per-workspace copy is needed. Kiro CLI V3 documents the same location. `ki-deck doctor` shows whether each surface has called the hooks yet.
 
-### 7.2 Hook client: [`native/kd-hook`](native/kd-hook)
+### 7.2 Hook client: [`hooks/kd-hook`](hooks/kd-hook)
 
 A Go program with nothing to install at run time (`golang.org/x/sys` at build time only), installed as `~/.ki-deck/bin/kd-hook`, on Windows as `kd-hook.exe`. `npm run build` builds it for this machine into `hooks/bin/<os>-<arch>/`, `npm run package` for macOS, Windows and Linux on Intel and ARM. Until 0.14 it was a POSIX `sh` script with `curl`; the contract below stayed the same.
 
@@ -980,10 +980,10 @@ ki-deck/
 ├── docs/HANDBOOK.md                      the user handbook; docs/handbook/img/ holds its generated pictures
 ├── bin/ki-deck.mjs               CLI (Node, macOS and Windows): doctor, status, gate, lockdown, permissions, profiles [--replace], test, config, uninstall, deck
 ├── bin/ki-deck, ki-deck.cmd      its launchers (sh, cmd), which find a Node: PATH, Stream Deck's, Kiro's
-├── native/kd-hook/                       hook client (Go): contract, bridge address, HTTP, process ancestry per OS, peer checks
-├── hooks/
-│   ├── bin/<os>-<arch>/kd-hook[.exe]     kd-hook builds (generated)
-│   └── ki-deck.json              global Kiro hook definitions (the installer writes Windows' own from it)
+├── hooks/                                everything about the hook Kiro runs
+│   ├── ki-deck.json                      global Kiro hook definitions (the installer writes Windows' own from it)
+│   ├── kd-hook/                          the hook client's source (Go): contract, bridge address, HTTP, process ancestry per OS, peer checks
+│   └── bin/<os>-<arch>/kd-hook[.exe]     its builds (generated)
 ├── config/config.default.json            default preferences
 ├── scripts/
 │   ├── install.sh                        macOS entry: finds Node, runs install.mjs
