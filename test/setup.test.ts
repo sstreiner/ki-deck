@@ -39,7 +39,8 @@ function fixture(answer = "Set up", installerOutput = "installed\n") {
   const ran: Array<{ cmd: string; args: string[] }> = [];
   const exec: LongRunner = async (cmd, args) => {
     ran.push({ cmd, args });
-    if (cmd === "/usr/bin/osascript" && args[1]!.includes("display dialog")) return { ok: answer !== "Not now", stdout: `${answer}\n`, stderr: "" };
+    // The dialog catches Cancel (-128) and prints "Not now", so osascript exits 0 for every answer.
+    if (cmd === "/usr/bin/osascript" && args[1]!.includes("display dialog")) return { ok: true, stdout: `${answer}\n`, stderr: "" };
     if (cmd === NODE) {
       // What the real installer does, in short.
       write(join(base, "bin", "kd-hook"), "kd-hook v2\n");
@@ -189,12 +190,15 @@ describe("Setup", () => {
     expect(f.ran[0]!.args[1]).toContain('cancel button 1');
   });
 
-  it("asks with a Yes/No popup on Windows, No being the default, and notifies with a toast", async () => {
+  /** The Windows desktop on any OS, with `dialog` standing in for the package's kd-hook.exe. */
+  function windowsFixture(dialog: (args: string[]) => { ok: boolean; stdout: string; stderr: string }) {
     const f = fixture();
+    const kdHook = join(f.pluginDir, "setup", "hooks", "bin", "windows-amd64", "kd-hook.exe");
+    write(kdHook, "kd-hook v2\n");
     const ran: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
     const exec: LongRunner = async (cmd, args, _ms, env) => {
       ran.push({ cmd, args, env });
-      if (env.KD_TEXT) return { ok: true, stdout: "yes\r\n", stderr: "" };
+      if (cmd === kdHook) return dialog(args);
       if (cmd === NODE) {
         write(join(f.base, "bin", "kd-hook.exe"), "kd-hook v2\n");
         write(join(f.home, ".kiro", "hooks", "ki-deck.json"), "{}\n");
@@ -204,15 +208,38 @@ describe("Setup", () => {
       return { ok: true, stdout: "", stderr: "" };
     };
     const setup = new Setup({ pluginDir: f.pluginDir, base: f.base, home: f.home, log: silentLogger, env: {}, node: NODE, exec, platform: "win32", arch: "x64" });
-    expect(setup.need()).toBe("install");
-    await setup.offer();
-    expect(ran.map((r) => r.cmd)).toEqual([powershellPath(), NODE, powershellPath()]);
-    // Values reach PowerShell as environment variables of a fixed script, never as code.
-    expect(ran[0]!.env.KD_TEXT).toContain("Yes: Set up    No: Not now");
-    const popup = Buffer.from(ran[0]!.args.at(-1)!, "base64").toString("utf16le");
-    expect(popup).toContain("4 + 32 + 256"); // Yes/No, question icon, No is the default button
-    expect(popup).not.toContain("Set up");
-    expect(ran[2]!.env).toMatchObject({ KD_TITLE: "Kiro is set up for Stream Deck" });
-    expect(setup.need()).toBe("none");
+    return { ...f, setup, ran, kdHook };
+  }
+
+  it("asks with the package's kd-hook on Windows, not PowerShell, and notifies with a toast", async () => {
+    const f = windowsFixture(() => ({ ok: true, stdout: "yes\r\n", stderr: "" }));
+    expect(f.setup.need()).toBe("install");
+    await f.setup.offer();
+    expect(f.ran.map((r) => r.cmd)).toEqual([f.kdHook, NODE, powershellPath()]);
+    // Plain arguments to a program: nothing the text says can become code.
+    expect(f.ran[0]!.args.slice(0, 2)).toEqual(["_dialog", "ki-deck"]);
+    expect(f.ran[0]!.args[2]).toContain("Yes: Set up    No: Not now");
+    expect(f.ran[0]!.args[3]).toBe("900");
+    expect(f.ran[2]!.env).toMatchObject({ KD_TITLE: "Kiro is set up for Stream Deck" });
+    expect(f.setup.need()).toBe("none");
+  });
+
+  it("installs on the Inbox key's Set up when no question can be shown, but not at start", async () => {
+    // A dialog that cannot open (no desktop session, a program blocked by policy).
+    const failing = () => ({ ok: false, stdout: "", stderr: "Access is denied." });
+    const atStart = windowsFixture(failing);
+    await atStart.setup.offer();
+    expect(atStart.ran.map((r) => r.cmd)).toEqual([atStart.kdHook]); // asked, nothing installed
+    expect(existsSync(join(atStart.pluginDir, "setup", ".declined"))).toBe(false); // asks again next start
+
+    const fromKey = windowsFixture(failing);
+    await fromKey.setup.offer(true);
+    expect(fromKey.ran.map((r) => r.cmd)).toEqual([fromKey.kdHook, NODE, powershellPath()]);
+  });
+
+  it("still takes No for an answer from the key", async () => {
+    const f = windowsFixture(() => ({ ok: true, stdout: "no\r\n", stderr: "" }));
+    await f.setup.offer(true);
+    expect(f.ran.map((r) => r.cmd)).toEqual([f.kdHook]);
   });
 });

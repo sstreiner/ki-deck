@@ -4,7 +4,10 @@
 //
 // Values never become code: AppleScript gets them as argv, PowerShell as environment variables
 // of a fixed script (-EncodedCommand, which execution policy does not apply to), other tools as
-// plain arguments. PowerShell starts slowly (about 1.5 s), so it is only used off the hot path.
+// plain arguments. PowerShell starts slowly (about 1.5 s), and Constrained Language Mode on
+// managed PCs blocks Add-Type and COM objects, so on Windows the setup question and the idle
+// time come from kd-hook.exe (native/kd-hook/helpers_windows.go); PowerShell only opens files
+// and shows toasts, where a failure costs nothing but the toast.
 
 import { win32 } from "node:path";
 
@@ -110,21 +113,31 @@ const DIALOG = `on run argv
   return button returned of answer
 end run`;
 
+/** Programs a desktop asks with, where it needs one: kd-hook.exe on Windows, zenity on Linux. */
+export interface DialogTools {
+  kdHook?: string;
+  zenity?: string;
+}
+
 /**
- * Windows has no message box with custom buttons; WScript.Shell's Popup has Yes and No and a
+ * Windows has no message box with custom buttons: kd-hook's (MessageBox) has Yes and No and a
  * timeout. No is the default button, so a stray Return cannot start the installer.
  */
-const POPUP = `$r = (New-Object -ComObject WScript.Shell).Popup($env:KD_TEXT, [int]$env:KD_SECONDS, $env:KD_TITLE, 4 + 32 + 256 + 4096)
-switch ($r) { 6 { 'yes' } 7 { 'no' } default { 'later' } }`;
-
-export function question(title: string, text: string, button: string, seconds: number, os: DesktopOS, zenity?: string): Step | undefined {
+export function question(title: string, text: string, button: string, seconds: number, os: DesktopOS, tools: DialogTools = {}): Step | undefined {
   if (os === "darwin") return { cmd: OSASCRIPT, args: ["-e", DIALOG, title, text, button, String(seconds)] };
-  if (os === "win32") {
-    return powershell(POPUP, { KD_TITLE: title, KD_TEXT: `${text}\n\nYes: ${button}    No: Not now`, KD_SECONDS: String(seconds) });
-  }
-  return zenity
-    ? { cmd: zenity, args: ["--question", `--title=${title}`, `--text=${text}`, `--ok-label=${button}`, "--cancel-label=Not now", `--timeout=${seconds}`] }
+  if (os === "win32") return tools.kdHook ? { cmd: tools.kdHook, args: ["_dialog", title, `${text}\n\nYes: ${button}    No: Not now`, String(seconds)] } : undefined;
+  return tools.zenity
+    ? { cmd: tools.zenity, args: ["--question", `--title=${title}`, `--text=${text}`, `--ok-label=${button}`, "--cancel-label=Not now", `--timeout=${seconds}`] }
     : undefined;
+}
+
+/**
+ * The question could not be shown (no desktop session, a blocked program), as opposed to an
+ * answer: zenity says "Not now" (1) and the timeout (5) with exit codes, the others print them.
+ */
+export function dialogFailed(os: DesktopOS, result: { ok: boolean; code?: number }): boolean {
+  if (result.ok) return false;
+  return os !== "linux" || (result.code !== 1 && result.code !== 5);
 }
 
 /** Reads what `question` printed (or its exit code on Linux). */
@@ -138,18 +151,10 @@ export function parseAnswer(os: DesktopOS, button: string, result: { ok: boolean
 
 // ---- Time since the last keyboard or mouse input ------------------------------------------
 
-const LAST_INPUT = `Add-Type -Namespace KiDeck -Name Input -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct Info { public uint Size; public uint Time; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref Info info);'
-$info = New-Object KiDeck.Input+Info
-$info.Size = [Runtime.InteropServices.Marshal]::SizeOf($info)
-if ([KiDeck.Input]::GetLastInputInfo([ref]$info)) {
-  $now = [int64][Environment]::TickCount; if ($now -lt 0) { $now += 4294967296 }
-  $ms = $now - [int64]$info.Time; if ($ms -lt 0) { $ms += 4294967296 }
-  $ms
-}`;
-
-export function idleStep(os: DesktopOS): Step | undefined {
+/** `kdHook`: kd-hook.exe on Windows, which prints the milliseconds (GetLastInputInfo). */
+export function idleStep(os: DesktopOS, kdHook?: string): Step | undefined {
   if (os === "darwin") return { cmd: "/usr/sbin/ioreg", args: ["-c", "IOHIDSystem", "-d", "4"] };
-  if (os === "win32") return powershell(LAST_INPUT);
+  if (os === "win32") return kdHook ? { cmd: kdHook, args: ["_idle"] } : undefined;
   return undefined; // Wayland has no common way; push notifications then always go out
 }
 

@@ -2,7 +2,7 @@
 // them only as environment variables, so nothing a session names can become code.
 
 import { describe, expect, it } from "vitest";
-import { desktopOS, idleStep, notification, openFile, parseAnswer, parseIdle, powershell, question } from "../src/bridge/desktop";
+import { desktopOS, dialogFailed, idleStep, notification, openFile, parseAnswer, parseIdle, powershell, question } from "../src/bridge/desktop";
 import { toolEnv } from "../src/bridge/system";
 
 const script = (args: string[]) => Buffer.from(args.at(-1)!, "base64").toString("utf16le");
@@ -44,16 +44,31 @@ describe("desktop commands", () => {
     expect(parseAnswer("darwin", "Set up", { ok: true, stdout: "later\n" })).toBe("later");
     expect(parseAnswer("win32", "Set up", { ok: true, stdout: "yes\r\n" })).toBe("yes");
     expect(parseAnswer("win32", "Set up", { ok: true, stdout: "later\r\n" })).toBe("later");
-    expect(parseAnswer("win32", "Set up", { ok: false, stdout: "" })).toBe("later"); // PowerShell failed: ask again next time
     expect(parseAnswer("linux", "Set up", { ok: false, stdout: "", code: 5 })).toBe("later");
     expect(parseAnswer("linux", "Set up", { ok: false, stdout: "", code: 1 })).toBe("no");
     expect(question("ki-deck", "x", "Set up", 900, "linux")).toBeUndefined(); // no zenity
   });
 
+  it("asks with kd-hook.exe on Windows, with the values as plain arguments", () => {
+    const step = question("ki-deck", "'; Remove-Item C:\\ #", "Set up", 900, "win32", { kdHook: "C:\\x\\kd-hook.exe" })!;
+    expect(step).toEqual({ cmd: "C:\\x\\kd-hook.exe", args: ["_dialog", "ki-deck", "'; Remove-Item C:\\ #\n\nYes: Set up    No: Not now", "900"] });
+    expect(question("ki-deck", "x", "Set up", 900, "win32")).toBeUndefined(); // no kd-hook: nobody to ask
+  });
+
+  it("tells a question that could not be shown from an answer", () => {
+    expect(dialogFailed("win32", { ok: false })).toBe(true);
+    expect(dialogFailed("darwin", { ok: false })).toBe(true);
+    expect(dialogFailed("win32", { ok: true })).toBe(false);
+    expect(dialogFailed("linux", { ok: false, code: 1 })).toBe(false); // zenity: Not now
+    expect(dialogFailed("linux", { ok: false, code: 5 })).toBe(false); // zenity: timeout
+    expect(dialogFailed("linux", { ok: false, code: 255 })).toBe(true);
+  });
+
   it("reads the time since the last input", () => {
     expect(idleStep("darwin")?.cmd).toBe("/usr/sbin/ioreg");
     expect(parseIdle("darwin", '| | "HIDIdleTime" = 61000000000')).toBe(61);
-    expect(script(idleStep("win32")!.args)).toContain("GetLastInputInfo");
+    expect(idleStep("win32", "C:\\x\\kd-hook.exe")).toEqual({ cmd: "C:\\x\\kd-hook.exe", args: ["_idle"] });
+    expect(idleStep("win32")).toBeUndefined(); // no kd-hook: pushes always go out
     expect(parseIdle("win32", "125000\r\n")).toBe(125);
     expect(parseIdle("win32", "")).toBeUndefined();
     expect(idleStep("linux")).toBeUndefined();

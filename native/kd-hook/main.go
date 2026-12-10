@@ -4,6 +4,8 @@
 //	kd-hook gate <category>    PreToolUse gate for shell, write or mcp.
 //	kd-hook version            Prints the version (for `ki-deck doctor`).
 //	kd-hook endpoint           Prints the bridge address it talks to.
+//	kd-hook _idle              Windows: milliseconds since the last input (for the plugin).
+//	kd-hook _dialog T M S      Windows: asks question M titled T; prints yes, no, or later after S seconds.
 //
 // Gate decisions, in order:
 //  1. Lockdown file present          -> deny (works even when Stream Deck is not running)
@@ -102,6 +104,8 @@ func run(s *sys) int {
 	case "endpoint":
 		fmt.Fprintln(s.stdout, endpointFor(base, s.goos))
 		return 0
+	case "_idle", "_dialog":
+		return helper(s, mode)
 	case "observe":
 	case "gate":
 		// Gate checks first: a category that is not gated costs no connection at all.
