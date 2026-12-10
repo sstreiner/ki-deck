@@ -134,6 +134,7 @@ Next steps
  * @property {() => Date} [now]
  * @property {(ms: number) => Promise<void>} [sleep]
  * @property {(socketPath: string) => Promise<number | undefined>} [bridgePid]
+ * @property {(pid: number) => boolean} [isAlive] Whether a process runs (the cleanup asks it).
  */
 
 /**
@@ -305,6 +306,68 @@ function newestVsix(dir) {
   }
 }
 
+/** How many backups of each file or folder an install keeps: the newest. */
+export const BACKUPS_KEPT = 3;
+
+/**
+ * The backups to delete: all but the newest `keep` of each kind. Backups are named
+ * <name>.<YYYYMMDD-HHMMSS> (a file an install replaced, a plugin copy it set aside) or
+ * <name>-<YYYYMMDD-HHMMSS> (profiles that `ki-deck profiles --replace` swapped out), so the stamp
+ * orders them. Anything without a stamp is not a backup and stays.
+ * @param {string[]} names
+ * @param {number} [keep]
+ */
+export function prunableBackups(names, keep = BACKUPS_KEPT) {
+  /** @type {Map<string, Array<{ name: string, stamp: string }>>} */
+  const kinds = new Map();
+  for (const name of names) {
+    const m = /^(.+)[.-](\d{8}-\d{6})$/.exec(name);
+    if (!m?.[1] || !m[2]) continue;
+    kinds.set(m[1], [...(kinds.get(m[1]) ?? []), { name, stamp: m[2] }]);
+  }
+  return [...kinds.values()].flatMap((list) => list.sort((a, b) => b.stamp.localeCompare(a.stamp)).slice(keep).map((b) => b.name));
+}
+
+/**
+ * The traces companions wrote for Kiro windows that are closed now (run/companion-<pid>.jsonl,
+ * one per window, which nothing else removes), except the newest: `ki-deck doctor` reads it for
+ * "companion observed Kiro".
+ * @param {string} runDir
+ * @param {(pid: number) => boolean} isAlive
+ */
+export function closedWindowTraces(runDir, isAlive) {
+  const traces = (existsSync(runDir) ? readdirSync(runDir) : [])
+    .map((name) => ({ name, pid: Number(/^companion-(\d+)\.jsonl$/.exec(name)?.[1] ?? 0) }))
+    .filter((t) => t.pid > 1)
+    .map((t) => ({ ...t, mtime: statSync(join(runDir, t.name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  return traces.slice(1).filter((t) => !isAlive(t.pid)).map((t) => t.name);
+}
+
+/** Bytes in a file or folder, links not followed. @param {string} path @returns {number} */
+function sizeOf(path) {
+  try {
+    const st = lstatSync(path);
+    if (!st.isDirectory()) return st.size;
+    return readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0);
+  } catch {
+    return 0;
+  }
+}
+
+/** @param {number} bytes */
+const megabytes = (bytes) => (bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+/** A process with this PID runs (as any user). @param {number} pid */
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return /** @type {NodeJS.ErrnoException} */ (error).code === "EPERM";
+  }
+}
+
 /** Local time as YYYYMMDD-HHMMSS. @param {Date} d */
 function stamp(d) {
   const p = (/** @type {number} */ n) => String(n).padStart(2, "0");
@@ -350,6 +413,7 @@ class Installer {
     this.now = deps.now ?? (() => new Date());
     this.sleep = deps.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.pidOf = deps.bridgePid ?? bridgePid;
+    this.isAlive = deps.isAlive ?? processAlive;
   }
 
   /** @param {string} text */
@@ -522,6 +586,7 @@ class Installer {
     } else if ((pluginReady || this.packaged) && kiro === undefined) {
       this.say("  Kiro companion extension: skipped (Kiro IDE not found: no 'kiro' command and no Kiro.app)");
     }
+    this.say(`  clean up: backups beyond the newest ${BACKUPS_KEPT} of each, traces of closed Kiro windows, leftovers of interrupted runs`);
     if (o.dry) this.say("  (dry run: nothing will change)");
     if (!(await this.confirm("Continue?"))) {
       this.say("Nothing changed.");
@@ -530,7 +595,6 @@ class Installer {
 
     this.step("Installing scripts");
     for (const sub of ["", "bin", "run", "data", "logs", "backups"]) this.privateDir(sub ? join(this.base, sub) : this.base);
-    this.removeLeftovers();
     // The target the platform names: under Rosetta, this Node's own arch would be the wrong one.
     if (!this.packaged) await this.inRepo(process.execPath, [join(d.root, "scripts", "build-kd-hook.mjs"), "--target", `${goos}-${goarch}`]);
     if (o.dry && !existsSync(kdHookBuild)) this.say(`  would install: ${join(this.base, "bin", kdHookName)}`);
@@ -614,6 +678,9 @@ class Installer {
         this.say("  for clickable notifications: brew install terminal-notifier");
       }
     }
+
+    this.step("Cleaning up");
+    this.cleanUp();
 
     this.step("Checking the result");
     if (o.dry) this.say("  (skipped in a dry run)");
@@ -734,16 +801,62 @@ class Installer {
     return bridgeEndpoint(this.base, this.p.style === "windows" ? "win32" : "darwin");
   }
 
-  /** A kd-hook that ran while it was replaced (Windows) was moved aside: remove it now. */
-  removeLeftovers() {
-    const bin = join(this.base, "bin");
-    if (this.o.dry || !existsSync(bin)) return;
-    for (const name of readdirSync(bin).filter((f) => /\.old-\d+$/.test(f))) {
-      try {
-        rmSync(join(bin, name), { force: true });
-      } catch {
-        // still running
+  /**
+   * Removes what earlier runs and this one leave behind, and only that:
+   * - backups beyond the newest BACKUPS_KEPT of each file, folder and profile set;
+   * - the traces of Kiro windows that are closed (each companion writes its own, one per window);
+   * - leftovers of an install, a `ki-deck profiles` or a bridge start that was interrupted, and a
+   *   kd-hook that ran while it was replaced (Windows moves it aside).
+   */
+  cleanUp() {
+    const backups = join(this.base, "backups");
+    const run = join(this.base, "run");
+    const dead = (/** @type {string} */ name) => !this.isAlive(Number(/(\d+)(\.tmp)?$/.exec(name)?.[1] ?? 0));
+    const anHourAgo = Date.now() - 3_600_000; // file times are real time, whatever clock names backups
+    const groups = [
+      { what: `old backups (the newest ${BACKUPS_KEPT} of each stay)`, dir: backups, names: prunableBackups(this.list(backups)) },
+      { what: "traces of closed Kiro windows", dir: run, names: closedWindowTraces(run, this.isAlive) },
+      {
+        what: "leftovers of an interrupted install or update",
+        dir: "",
+        names: [
+          ...this.list(join(this.base, "bin")).filter((f) => /\.old-\d+$/.test(f) || (/\.tmp-\d+$/.test(f) && dead(f))).map((f) => join(this.base, "bin", f)),
+          ...this.list(this.hookDir).filter((f) => /^ki-deck\.json\.tmp-\d+$/.test(f) && dead(f)).map((f) => join(this.hookDir, f)),
+          ...this.list(run).filter((f) => /^bridge\.key\.\d+\.tmp$/.test(f) && dead(f)).map((f) => join(run, f)),
+          ...this.list(run).filter((f) => /^profiles\./.test(f) && statSync(join(run, f)).mtimeMs < anHourAgo).map((f) => join(run, f)),
+        ],
+      },
+    ];
+    let removed = 0;
+    for (const { what, dir, names } of groups) {
+      if (!names.length) continue;
+      const paths = names.map((n) => (dir ? join(dir, n) : n));
+      const bytes = paths.reduce((sum, p) => sum + sizeOf(p), 0);
+      if (this.o.dry) {
+        this.say(`  would remove ${names.length} ${what}, ${megabytes(bytes)}`);
+        continue;
       }
+      let gone = 0;
+      for (const path of paths) {
+        try {
+          rmSync(path, { recursive: true, force: true });
+          gone++;
+        } catch {
+          // still in use (a kd-hook running on Windows): the next install removes it
+        }
+      }
+      this.say(`  removed ${gone} ${what}, ${megabytes(bytes)}`);
+      removed += gone;
+    }
+    if (!removed && !this.o.dry) this.say("  nothing to remove");
+  }
+
+  /** The names in `dir`, none when it does not exist. @param {string} dir */
+  list(dir) {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
     }
   }
 

@@ -2,7 +2,7 @@
 // platform and runner, and once end to end through scripts/install.mjs on macOS.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -169,6 +169,60 @@ describe.skipIf(process.platform === "win32")("install", () => {
     expect(readFileSync(backup, "utf8")).toBe("edited by hand\n");
     expect(readFileSync(installed, "utf8")).toContain("kd-hook v2");
     expect(modeOf(installed)).toBe(0o755);
+  });
+
+  it("cleans up afterwards: old backups, traces of closed Kiro windows, leftovers of interrupted runs", async () => {
+    const f = fixture();
+    const backups = join(f.base, "backups");
+    const run = join(f.base, "run");
+    // Four backups of kd-hook, two of the hook file, four profile sets, and a folder that is no backup.
+    for (const s of ["20261110-161440", "20261110-182255", "20261112-120510", "20261201-210339"]) write(join(backups, `kd-hook.${s}`), "old\n");
+    for (const s of ["20261201-210339", "20261208-202930"]) write(join(backups, `ki-deck.json.${s}`), "{}\n");
+    for (const s of ["20261110-224618", "20261111-004333", "20261207-161705", "20261207-171151"]) write(join(backups, `profiles-${s}`, "AAAA.sdProfile", "manifest.json"), "{}\n");
+    write(join(backups, "notes", "mine.txt"), "kept\n");
+    // Traces: two windows still open (100, 200), two closed ones (300, and 400, the newest).
+    const alive = new Set([100, 200]);
+    for (const [pid, age] of [[100, 5], [200, 4], [300, 3], [400, 1]] as const) {
+      write(join(run, `companion-${pid}.jsonl`), "{}\n");
+      utimesSync(join(run, `companion-${pid}.jsonl`), new Date(Date.now() - age * 60_000), new Date(Date.now() - age * 60_000));
+    }
+    // Leftovers: an interrupted install (pid 999 is gone) and one running right now (pid 100).
+    write(join(f.base, "bin", "kd-hook.tmp-999"), "half\n");
+    write(join(f.base, "bin", "kd-hook.tmp-100"), "in progress\n");
+    write(join(f.home, ".kiro", "hooks", "ki-deck.json.tmp-999"), "{");
+    write(join(run, "bridge.key.999.tmp"), "k\n");
+    write(join(run, "profiles.abc123", "x"), "x\n");
+    utimesSync(join(run, "profiles.abc123"), new Date(Date.now() - 7_200_000), new Date(Date.now() - 7_200_000));
+    f.deps.isAlive = (pid) => alive.has(pid);
+
+    // A dry run says what would go and keeps everything.
+    await install(["--dry-run", "--yes"], f.deps);
+    expect(f.output()).toContain("would remove 2 old backups (the newest 3 of each stay)");
+    expect(f.output()).toContain("would remove 1 traces of closed Kiro windows");
+    expect(f.output()).toContain("would remove 4 leftovers of an interrupted install or update");
+    expect(readdirSync(backups)).toHaveLength(11);
+
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(readdirSync(backups).sort()).toEqual([
+      "kd-hook.20261110-182255",
+      "kd-hook.20261112-120510",
+      "kd-hook.20261201-210339",
+      "ki-deck.json.20261201-210339",
+      "ki-deck.json.20261208-202930",
+      "notes",
+      "profiles-20261111-004333",
+      "profiles-20261207-161705",
+      "profiles-20261207-171151",
+    ]);
+    // Closed window 300 goes; 400 is closed too but the newest, which doctor reads.
+    expect(readdirSync(run).filter((n) => n.startsWith("companion-")).sort()).toEqual(["companion-100.jsonl", "companion-200.jsonl", "companion-400.jsonl"]);
+    expect(existsSync(join(f.base, "bin", "kd-hook.tmp-999"))).toBe(false);
+    expect(existsSync(join(f.base, "bin", "kd-hook.tmp-100"))).toBe(true); // that install still runs
+    expect(existsSync(join(f.home, ".kiro", "hooks", "ki-deck.json.tmp-999"))).toBe(false);
+    expect(existsSync(join(run, "bridge.key.999.tmp"))).toBe(false);
+    expect(existsSync(join(run, "profiles.abc123"))).toBe(false);
+    expect(f.output()).toContain("removed 2 old backups");
+    expect(f.output()).toContain("removed 4 leftovers of an interrupted install or update");
   });
 
   it("changes nothing in a dry run", async () => {
