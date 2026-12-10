@@ -794,7 +794,8 @@ Prerequisites, the install commands and the installer options are at the [top of
 6. Builds and starts the plugin: `npm ci`, `npm run build` (icons, then Rollup), `streamdeck link` if the plugin is not linked yet, then `streamdeck restart`. A plugin that Stream Deck installed from a `.streamDeckPlugin` or the `.pkg` is a folder, not a link, and `streamdeck link` refuses to replace it; the installer asks (yes with `--yes`), quits Stream Deck, moves that folder to `~/.ki-deck/backups/`, links the checkout and starts Stream Deck again. The Stream Deck commands all run through the pinned `@elgato/cli` (`npm exec --no`, so nothing unpinned is downloaded). `streamdeck restart` only works in Stream Deck's developer mode, and a newly linked plugin only loads when Stream Deck starts. So if no new bridge answers within 5 s, the installer asks to restart Stream Deck (its keys go blank for a few seconds) and waits up to 30 s for the bridge. With `--yes` it restarts without asking.
 7. Builds and installs the companion extension when Kiro IDE is installed: `npm run companion` packs the `.vsix`, then `kiro --install-extension <vsix> --force`, with the `kiro` command or, when it is missing, the same launcher inside `Kiro.app` (`Contents/Resources/app/bin/code`, which the command links to). Open Kiro windows keep the old copy until you reload them (Command Palette → "Developer: Reload Window").
 8. Offers to install `terminal-notifier` through Homebrew (interactive runs only, never with `--yes`).
-9. Runs `ki-deck doctor`.
+9. Cleans up: of the backups in `~/.ki-deck/backups/` it keeps the newest 3 of each file, plugin copy and profile set; it removes the traces of Kiro windows that are closed (`run/companion-<pid>.jsonl`, one per window, except the newest, which `doctor` reads) and the leftovers of interrupted runs (temporary files whose process is gone, a profile swap's work folder). A dry run lists what would go.
+10. Runs `ki-deck doctor`.
 
 Re-running is safe: identical files are skipped, changed files are backed up to `~/.ki-deck/backups/` first, and your `config.json` and gate choices are kept.
 
@@ -860,7 +861,7 @@ With a gate on, put Allow and Deny keys on the deck (or use the profile), otherw
 | `~/.ki-deck/run/` | Bridge socket and the `seen-ide` and `seen-cli` markers |
 | `~/.ki-deck/data/events-YYYY-MM-DD.jsonl` | Event ledger, one file per day (`600`) |
 | `~/.ki-deck/deck/<session>.md` | Deck session transcripts (`600`), created when a deck session starts |
-| `~/.ki-deck/backups/` | Files replaced by re-installs, and profiles replaced by `profiles --replace` |
+| `~/.ki-deck/backups/` | Files replaced by re-installs, and profiles replaced by `profiles --replace`; each install keeps the newest 3 of each |
 | `~/.ki-deck/VERSION` | The version of the Kiro side the installer put in place; a packaged plugin compares it before offering an update (`600`) |
 | `~/.ki-deck/reports/kiro-report-<date>.html` | The activity report (5.7), written when you open it (`600`) |
 | `~/.ki-deck/logs/setup-<time>.log` | Output of the packaged plugin's setup (10.7); plugin logs live in the plugin folder (11.1) |
