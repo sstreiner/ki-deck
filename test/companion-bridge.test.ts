@@ -348,7 +348,7 @@ describe("companion asks through the bridge", () => {
     const workspace = join(home, "live-shop");
     const sessionId = "sess_live-settings";
     mkdirSync(workspace, { recursive: true });
-    const canonicalWorkspace = realpathSync(workspace);
+    const canonicalWorkspace = realpathSync.native(workspace); // as the bridge resolves it (ide-settings.test.ts)
     const hash = kiroWorkspaceKey(canonicalWorkspace);
     const sessionDir = join(kiroSessionsDir, hash, sessionId);
     mkdirSync(sessionDir, { recursive: true });

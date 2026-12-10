@@ -4,6 +4,7 @@
 // either separator, the way Windows itself treats them.
 
 import { createHash } from "node:crypto";
+import { posix, win32 } from "node:path";
 
 /** A Windows path: a drive letter or a UNC prefix. */
 export function isWindowsPath(p: string): boolean {
@@ -20,6 +21,11 @@ export function pathKey(p: string): string {
   if (!isWindowsPath(p)) return p.length > 1 ? p.replace(/\/+$/, "") || "/" : p;
   const k = p.replace(/\//g, "\\").toLowerCase();
   return /^[a-z]:\\$/.test(k) ? k : k.replace(/\\+$/, "");
+}
+
+/** The last segment of a path, split in its own style ("C:\x\shop" is "shop" on a Mac too). */
+export function pathBasename(p: string): string {
+  return isWindowsPath(p) ? win32.basename(p) : posix.basename(p);
 }
 
 export function samePath(a: string, b: string): boolean {
