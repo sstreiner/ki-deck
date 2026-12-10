@@ -64,6 +64,18 @@ describe("ki-deck (Node)", () => {
     expect((await ki("nonsense")).code).toBe(1);
   });
 
+  it.skipIf(process.platform === "win32")("ends quietly when its reader stops early, as in `ki-deck status | head -2`", async () => {
+    const env = { ...process.env, HOME: home, KI_DECK_HOME: base };
+    const stderr = join(home, "status.stderr");
+    const status = join(home, "status.code");
+    // The reader closes its end before the command writes anything, so every write fails.
+    await new Promise<void>((resolve) =>
+      execFile("/bin/sh", ["-c", '{ "$0" status 2>"$1"; echo $? >"$2"; } | { exec 0<&-; sleep 1; }', join(base, "bin", "ki-deck"), stderr, status], { env, timeout: 30_000 }, () => resolve()),
+    );
+    expect(readFileSync(stderr, "utf8")).toBe("");
+    expect(readFileSync(status, "utf8").trim()).toBe("0");
+  });
+
   it("switches gates and lockdown through the files kd-hook reads, and the bridge follows", async () => {
     expect((await ki("gate", "shell", "on")).out).toContain("Gate on for shell");
     expect(readFileSync(paths.gated, "utf8")).toBe("shell\n");

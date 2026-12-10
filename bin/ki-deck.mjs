@@ -1292,4 +1292,14 @@ export async function main(argv) {
 // Deck's or Kiro's Node may be older.
 const invoked = process.argv[1] ? realpathSync(process.argv[1]) : "";
 const self = fileURLToPath(import.meta.url);
-if (WIN ? invoked.toLowerCase() === self.toLowerCase() : invoked === self) process.exitCode = await main(process.argv.slice(2));
+if (WIN ? invoked.toLowerCase() === self.toLowerCase() : invoked === self) {
+  // A reader that stops early (`ki-deck status | head -2`) closes the pipe: end quietly, as a
+  // shell command does, instead of with a stack trace.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (/** @type {NodeJS.ErrnoException} */ error) => {
+      if (error.code === "EPIPE") process.exit(process.exitCode ?? 0);
+      throw error;
+    });
+  }
+  process.exitCode = await main(process.argv.slice(2));
+}
