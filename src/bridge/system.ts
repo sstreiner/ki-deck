@@ -139,7 +139,8 @@ export function toolEnv(platform: NodeJS.Platform = process.platform): NodeJS.Pr
  */
 export function endProcessTree(child: ChildProcess): void {
   if (process.platform === "win32" && child.pid !== undefined && child.exitCode === null) {
-    spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
+    const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"); // by path, as the installer does
+    spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
     return;
   }
   child.kill("SIGTERM");

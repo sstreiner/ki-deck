@@ -5,7 +5,7 @@
 // `npm run package`), so both downloads carry exactly the same plugin, and installs "for me only":
 //   ~/Library/Application Support/com.elgato.StreamDeck/Plugins/net.streiner.ki-deck.sdPlugin/
 //   ~/Applications/Uninstall ki-deck.app   (scripts/pkg/install/uninstaller.applescript,
-//                                                       with a copy of bin/ki-deck inside)
+//                                           with a copy of the command inside: bin/ki-deck and ki-deck.mjs)
 // preinstall quits Stream Deck and removes the old copies, postinstall leaves a one-time consent,
 // updates older Kiro profiles and starts Stream Deck again, and the plugin then sets up the Kiro
 // side without asking (src/bridge/setup.ts).
@@ -26,7 +26,7 @@ const HERE = join(REPO, "scripts", "pkg", "install");
 const DIST = join(REPO, "dist");
 const STAGE = join(REPO, "build", "pkg");
 const PLUGIN_UUID = "net.streiner.ki-deck";
-// bin/ki-deck (uninstall) and scripts/pkg/install/preinstall know both names too.
+// bin/ki-deck.mjs (uninstall) and scripts/pkg/install/preinstall know both names too.
 const UNINSTALLER_APP = "Uninstall ki-deck.app";
 const UNINSTALLER_ID = `${PLUGIN_UUID}.uninstaller`;
 
@@ -66,9 +66,11 @@ function stageUninstaller(root) {
   plist(info, "CFBundleShortVersionString", "string", version);
   plist(info, "CFBundleVersion", "string", version);
   plist(info, "NSAppleEventsUsageDescription", "string", "ki-deck asks Stream Deck to quit while it removes the Kiro plugin.");
+  // The command: its launcher, and ki-deck.mjs next to it, which the launcher runs on a Node.js.
   const command = join(app, "Contents", "Resources", "ki-deck");
   copyFileSync(join(REPO, "bin", "ki-deck"), command);
   chmodSync(command, 0o755);
+  copyFileSync(join(REPO, "bin", "ki-deck.mjs"), join(app, "Contents", "Resources", "ki-deck.mjs"));
   // Adding files broke osacompile's ad-hoc signature, and Apple silicon will not start an app
   // with a broken one: sign it again, for notarization with the hardened runtime.
   const sign = appSignId

@@ -101,7 +101,7 @@ Next steps
  * @property {"posix" | "windows"} style How commands run: through sh, with symlinks and modes; or
  *   through cmd.exe, where Kiro does not expand $HOME and commands need .exe or .cmd files.
  * @property {string} machine "Mac" or "PC", for the plan ("every session on this Mac").
- * @property {string[]} requiredTools On the PATH for the Kiro side (macOS's sh command needs curl and shasum).
+ * @property {string[]} requiredTools On the PATH for the Kiro side (none on macOS and Windows today).
  * @property {() => [string, string]} kdHookTarget Go's OS and architecture of the kd-hook build that runs here.
  * @property {boolean} offersNotifier Offer terminal-notifier (macOS).
  * @property {(dir: string, dry: boolean) => Promise<"present" | "added" | "failed">} [addToUserPath]
@@ -494,7 +494,7 @@ class Installer {
       this.say(`  ${join(this.base, "bin", kdHookName)} and the ki-deck command (ki-deck.cmd) in ${join(this.base, "bin")}`);
       this.say(`    ${join(this.base, "bin")} goes on your user PATH`);
     } else {
-      this.say(`  ${this.base}/bin/kd-hook and ${this.base}/bin/ki-deck`);
+      this.say(`  ${this.base}/bin/kd-hook and ${this.base}/bin/ki-deck (with ki-deck.mjs, run by Node.js)`);
     }
     if (!this.packaged) this.say("    kd-hook is built from native/kd-hook with Go first");
     this.say(`  ${join(this.base, "config.json")} (only if it does not exist yet)`);
@@ -531,16 +531,15 @@ class Installer {
     this.step("Installing scripts");
     for (const sub of ["", "bin", "run", "data", "logs", "backups"]) this.privateDir(sub ? join(this.base, sub) : this.base);
     this.removeLeftovers();
-    if (!this.packaged) await this.inRepo(process.execPath, [join(d.root, "scripts", "build-kd-hook.mjs")]);
+    // The target the platform names: under Rosetta, this Node's own arch would be the wrong one.
+    if (!this.packaged) await this.inRepo(process.execPath, [join(d.root, "scripts", "build-kd-hook.mjs"), "--target", `${goos}-${goarch}`]);
     if (o.dry && !existsSync(kdHookBuild)) this.say(`  would install: ${join(this.base, "bin", kdHookName)}`);
     else this.installFile(kdHookBuild, join(this.base, "bin", kdHookName), 0o755);
-    if (windows) {
-      // ki-deck.cmd runs ki-deck.mjs on a Node.js (the one on the PATH, Stream Deck's or Kiro's).
-      this.installFile(join(d.root, "bin", "ki-deck.mjs"), join(this.base, "bin", "ki-deck.mjs"), 0o644);
-      this.installFile(join(d.root, "bin", "ki-deck.cmd"), join(this.base, "bin", "ki-deck.cmd"), 0o755);
-    } else {
-      this.installFile(join(d.root, "bin", "ki-deck"), join(this.base, "bin", "ki-deck"), 0o755);
-    }
+    // The command is ki-deck.mjs, started by a launcher that finds a Node.js (the one on the PATH,
+    // Stream Deck's or Kiro's): ki-deck.cmd on Windows, ki-deck (sh) elsewhere.
+    this.installFile(join(d.root, "bin", "ki-deck.mjs"), join(this.base, "bin", "ki-deck.mjs"), 0o644);
+    if (windows) this.installFile(join(d.root, "bin", "ki-deck.cmd"), join(this.base, "bin", "ki-deck.cmd"), 0o755);
+    else this.installFile(join(d.root, "bin", "ki-deck"), join(this.base, "bin", "ki-deck"), 0o755);
 
     this.step("Configuration");
     this.configure();
@@ -618,9 +617,9 @@ class Installer {
 
     this.step("Checking the result");
     if (o.dry) this.say("  (skipped in a dry run)");
-    // On Windows the command is a .cmd; this installer's own Node runs what it starts.
-    else if (windows) await d.run(process.execPath, [join(this.base, "bin", "ki-deck.mjs"), "doctor"], { inherit: true, timeoutMs: 60_000 });
-    else await d.run(join(this.base, "bin", "ki-deck"), ["doctor"], { inherit: true, timeoutMs: 60_000 });
+    // This installer's own Node runs the command: the launcher may not find one yet (a packaged
+    // setup runs with Stream Deck's PATH, before the plugin noted its Node).
+    else await d.run(process.execPath, [join(this.base, "bin", "ki-deck.mjs"), "doctor"], { inherit: true, timeoutMs: 60_000 });
 
     this.say(NEXT_STEPS);
   }

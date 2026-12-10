@@ -1,8 +1,8 @@
-// The Node command line (bin/ki-deck.mjs, the one Windows uses) against a running bridge, as
-// a user runs it: through ki-deck.cmd on Windows, with node elsewhere.
+// The command line (bin/ki-deck.mjs) against a running bridge, as a user runs it: through its
+// launcher, ki-deck.cmd on Windows and ki-deck (sh) elsewhere.
 
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ const bridge = new Bridge({
 function ki(...args: string[]): Promise<{ code: number; out: string }> {
   const bin = join(base, "bin");
   const env = { ...process.env, HOME: home, USERPROFILE: home, KI_DECK_HOME: base };
-  const [file, argv] = process.platform === "win32" ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/c", join(bin, "ki-deck.cmd"), ...args]] : [process.execPath, [join(bin, "ki-deck.mjs"), ...args]];
+  const [file, argv] = process.platform === "win32" ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/c", join(bin, "ki-deck.cmd"), ...args]] : ["/bin/sh", [join(bin, "ki-deck"), ...args]];
   return new Promise((resolve) =>
     execFile(file, argv, { env, timeout: 30_000 }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code ?? 1) : 0, out: `${stdout}${stderr}` })),
   );
@@ -47,6 +47,7 @@ beforeAll(async () => {
   mkdirSync(join(base, "bin"), { recursive: true });
   copyFileSync(join(REPO, "bin", "ki-deck.mjs"), join(base, "bin", "ki-deck.mjs"));
   copyFileSync(join(REPO, "bin", "ki-deck.cmd"), join(base, "bin", "ki-deck.cmd"));
+  copyFileSync(join(REPO, "bin", "ki-deck"), join(base, "bin", "ki-deck"));
   copyFileSync(KD_HOOK, join(base, "bin", process.platform === "win32" ? "kd-hook.exe" : "kd-hook"));
   writeFileSync(paths.config, JSON.stringify({ notifications: { quietHours: "" } }));
   await bridge.start();
@@ -118,4 +119,32 @@ describe("ki-deck (Node)", () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain("the hook file starts programs that do not exist");
   }, 60_000);
+});
+
+describe.skipIf(process.platform === "win32")("the launcher (sh)", () => {
+  /** Runs `ki-deck help` through `launcher` with no Node.js on the PATH. */
+  function help(launcher: string) {
+    return new Promise<{ code: number; out: string }>((resolve) =>
+      execFile("/bin/sh", [launcher, "help"], { env: { HOME: home, KI_DECK_HOME: base, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, timeout: 30_000 }, (err, stdout, stderr) =>
+        resolve({ code: err ? Number(err.code ?? 1) : 0, out: `${stdout}${stderr}` }),
+      ),
+    );
+  }
+
+  it("finds the Node.js the plugin noted when none is on the PATH, also through a link", async () => {
+    writeFileSync(join(base, "run", "node-path"), `${process.execPath}\n`);
+    const links = join(home, "links");
+    mkdirSync(links, { recursive: true });
+    symlinkSync(join(base, "bin", "ki-deck"), join(links, "ki-deck")); // as ~/.local/bin/ki-deck
+    for (const launcher of [join(base, "bin", "ki-deck"), join(links, "ki-deck")]) {
+      expect(await help(launcher)).toMatchObject({ code: 0, out: expect.stringContaining("Usage: ki-deck <command>") });
+    }
+  });
+
+  it("names what is missing when ki-deck.mjs is not next to it", async () => {
+    const alone = join(home, "alone");
+    mkdirSync(alone, { recursive: true });
+    copyFileSync(join(REPO, "bin", "ki-deck"), join(alone, "ki-deck"));
+    expect(await help(join(alone, "ki-deck"))).toMatchObject({ code: 1, out: expect.stringContaining("ki-deck.mjs is missing") });
+  });
 });

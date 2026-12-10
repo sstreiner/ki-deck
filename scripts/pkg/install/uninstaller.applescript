@@ -1,7 +1,8 @@
 -- "Uninstall ki-deck": the installer package puts this app into ~/Applications
--- (scripts/pkg/build.mjs compiles it with osacompile and packs a copy of bin/ki-deck
--- into its Resources). It asks once, then runs the same `ki-deck uninstall --yes` as
--- Terminal, which also removes this app. No properties or globals: an applet rewrites its own
+-- (scripts/pkg/build.mjs compiles it with osacompile and packs a copy of the command, bin/ki-deck
+-- and ki-deck.mjs, into its Resources). It asks once, then runs the same `ki-deck uninstall --yes`
+-- as Terminal, which also removes this app. The command needs a Node.js (Stream Deck's will do);
+-- without one, the dialog below shows its "no Node.js found". No properties or globals: an applet rewrites its own
 -- script to keep them, and that would break its code signature.
 
 on run
