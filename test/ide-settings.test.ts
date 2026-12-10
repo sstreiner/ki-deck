@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { IdeSettings } from "../src/bridge/ide-settings";
+import { kiroWorkspaceKey } from "../src/bridge/paths";
 import type { Session } from "../src/bridge/sessions";
 
 const home = mkdtempSync(join(tmpdir(), "sdk-ide-settings-"));
@@ -23,8 +23,7 @@ const session = {
 } as Session;
 
 function sessionFile(sessionId = id): string {
-  const hash = createHash("sha256").update(canonicalWorkspace).digest("hex").slice(0, 16);
-  const dir = join(sessionsDir, hash, sessionId);
+  const dir = join(sessionsDir, kiroWorkspaceKey(canonicalWorkspace), sessionId);
   mkdirSync(dir, { recursive: true });
   return join(dir, "session.json");
 }

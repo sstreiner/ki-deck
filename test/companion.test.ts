@@ -231,6 +231,15 @@ describe("HubClient", () => {
     expect(await done).toEqual({ configOptions });
   });
 
+  it("asks the window's agent for the account's usage and returns Kiro's answer as it is", async () => {
+    const client = await connect();
+    const done = client.usage();
+    expect(socket.lastSent()).toMatchObject({ method: "_kiro/account/getUsage", params: {} });
+    const result = { success: true, message: "Plan: KIRO PRO | 1 usage breakdowns", data: { planName: "KIRO PRO", usageBreakdowns: [] } };
+    socket.receive({ jsonrpc: "2.0", id: socket.lastSent().id, result });
+    expect(await done).toEqual(result);
+  });
+
   it("reads a chat's context use with the read-only show request", async () => {
     const client = await connect();
     const done = client.contextOf("sess_1");
@@ -375,6 +384,8 @@ describe("bridge commands", () => {
       value: "auto",
     });
     expect(parseCommand('{"kind":"set_config","requestId":"config-1","sessionId":"sess_1","configId":"secret","value":"x"}')).toBeUndefined();
+    expect(parseCommand('{"kind":"usage","requestId":"usage-1"}')).toEqual({ kind: "usage", requestId: "usage-1" });
+    expect(parseCommand('{"kind":"usage"}')).toBeUndefined();
     expect(parseCommand('{"kind":"terminal","tty":"../../etc"}')).toBeUndefined();
     expect(parseCommand('{"kind":"run","command":"rm -rf /"}')).toBeUndefined();
     expect(parseCommand("not json")).toBeUndefined();

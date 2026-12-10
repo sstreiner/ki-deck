@@ -1,16 +1,16 @@
-// The approval flow end to end: the real hooks/kd-hook gate waits on a running bridge,
+// The approval flow end to end: the real kd-hook gate waits on a running bridge,
 // and the bridge's decide/lockdown commands (what the keys call) answer it.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Bridge, bridgePaths, LOCKDOWN_REASON } from "../src/bridge";
 import { silentLogger } from "../src/bridge/logger";
 import type { RunResult } from "../src/bridge/system";
+import { hookEnv, KD_HOOK } from "./support/kd-hook";
 
-const KD_HOOK = join(import.meta.dirname, "..", "hooks", "kd-hook");
 const home = mkdtempSync(join(tmpdir(), "sdk-approvals-"));
 const paths = bridgePaths(home);
 const commands: Array<{ cmd: string; args: string[] }> = [];
@@ -22,6 +22,7 @@ const bridge = new Bridge({
   bins: {},
   isAlive: () => true,
   tickMs: 60_000,
+  platform: "darwin",
   run: async (cmd, args): Promise<RunResult> => {
     commands.push({ cmd, args });
     return { ok: true, stdout: "", stderr: "" };
@@ -39,10 +40,7 @@ interface Gate {
 /** Starts `kd-hook gate shell` for a fresh tool call, as Kiro would. */
 function gate(command: string, session = "s1"): Gate {
   // detached, like Kiro: the hook gets its own process group, which Kiro kills as a whole
-  const child = spawn(KD_HOOK, ["gate", "shell"], {
-    detached: true,
-    env: { PATH: process.env.PATH ?? "", HOME: home, KI_DECK_HOME: home, ...IDE_ENV },
-  });
+  const child = spawn(KD_HOOK, ["gate", "shell"], { detached: process.platform !== "win32", env: hookEnv(home, IDE_ENV) });
   let stdout = "";
   let stderr = "";
   child.stdout?.on("data", (d) => (stdout += d));
@@ -75,7 +73,6 @@ async function waitFor<T>(probe: () => T | undefined, ms = 3000): Promise<T> {
 const waitingApproval = () => waitFor(() => bridge.targetApproval());
 
 beforeAll(async () => {
-  mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
   writeFileSync(join(home, "gated"), "shell\n");
   writeFileSync(
     paths.config,
@@ -158,7 +155,10 @@ describe("approvals through kd-hook", () => {
   it("drops the request when Kiro stops waiting", async () => {
     const g = gate("long thing");
     await waitingApproval();
-    process.kill(-g.child.pid!, "SIGTERM"); // what Kiro does when the turn is cancelled or the hook times out
+    // What Kiro does when the turn is cancelled or the hook times out: it ends the process group
+    // (macOS, Linux) or the process tree (Windows).
+    if (process.platform === "win32") g.child.kill();
+    else process.kill(-g.child.pid!, "SIGTERM");
     await g.done;
     await waitFor(() => (bridge.approvals.pending().length === 0 ? true : undefined));
   });

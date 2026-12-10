@@ -12,6 +12,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { kdHookPath, TARGETS } from "./build-kd-hook.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN = "net.streiner.ki-deck.sdPlugin";
@@ -32,16 +33,50 @@ for (const built of [join(REPO, PLUGIN, "bin", "plugin.js"), join(REPO, PLUGIN, 
 }
 
 // What the packaged installer (scripts/install.mjs, run from setup/ with Stream Deck's Node)
-// expects, relative to setup/. Same layout as the repository.
+// expects, relative to setup/. Same layout as the repository. One package serves macOS and
+// Windows, so it carries kd-hook for every OS and architecture (scripts/build-kd-hook.mjs --all).
+const KD_HOOKS = TARGETS.map(([goos, goarch]) => [relative(REPO, kdHookPath(goos, goarch)).replace(/\\/g, "/"), 0o755]);
 const SETUP_FILES = [
   ["scripts/install.mjs", 0o644],
   ["scripts/install/core.mjs", 0o644],
   ["scripts/install/macos.mjs", 0o644],
-  ["hooks/kd-hook", 0o755],
+  ["scripts/install/windows.mjs", 0o644],
+  ["scripts/install/spawn.mjs", 0o644],
+  ...KD_HOOKS,
   ["hooks/ki-deck.json", 0o644],
   ["bin/ki-deck", 0o755],
+  ["bin/ki-deck.mjs", 0o644],
+  ["bin/ki-deck.cmd", 0o644],
   ["config/config.default.json", 0o644],
 ];
+for (const [file] of KD_HOOKS) if (!existsSync(join(REPO, file))) fail(`missing ${file}: run node scripts/build-kd-hook.mjs --all first`);
+
+/**
+ * A text file as it must be on the OS that runs it, whatever checkout it was packed from: sh
+ * scripts with LF (a Windows checkout may have CRLF), cmd scripts with CRLF. Binaries as they are.
+ * @param {string} file
+ */
+function packed(file) {
+  const data = readFileSync(join(REPO, file));
+  if (file.startsWith("hooks/bin/")) return data;
+  const text = data.toString("utf8").replace(/\r\n/g, "\n");
+  return Buffer.from(file.endsWith(".cmd") ? text.replace(/\n/g, "\r\n") : text, "utf8");
+}
+
+/**
+ * On a Mac, signs the macOS builds of kd-hook: with SIGN_APP_ID ("Developer ID Application: ...",
+ * hardened runtime, as notarization of the .pkg requires), else ad hoc (Go's linker signs only
+ * the arm64 one, and Apple silicon runs nothing unsigned). Elsewhere they stay as Go built them.
+ * @param {string} setup
+ */
+function signKdHooks(setup) {
+  if (process.platform !== "darwin") return;
+  const id = process.env.SIGN_APP_ID ?? "";
+  for (const [file] of KD_HOOKS.filter(([f]) => f.includes("/darwin-"))) {
+    const sign = id ? ["--force", "--options", "runtime", "--timestamp", "--sign", id] : ["--force", "--sign", "-"];
+    execFileSync("/usr/bin/codesign", [...sign, join(setup, file)], { stdio: "inherit" });
+  }
+}
 
 const stage = mkdtempSync(join(tmpdir(), "ki-deck-package-"));
 try {
@@ -51,24 +86,26 @@ try {
     recursive: true,
     filter: (src) => {
       const rel = relative(join(REPO, PLUGIN), src);
-      return rel !== "logs" && !rel.startsWith(`logs/`) && !src.endsWith(".DS_Store");
+      return rel.split(/[\\/]/)[0] !== "logs" && !src.endsWith(".DS_Store");
     },
   });
   const setup = join(plugin, "setup");
   for (const [file, mode] of SETUP_FILES) {
     const target = join(setup, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(REPO, file), target);
+    writeFileSync(target, packed(file));
     chmodSync(target, mode);
   }
+  signKdHooks(setup);
   mkdirSync(join(setup, "extension"), { recursive: true });
   copyFileSync(vsix, join(setup, "extension", `${ext.name}-${ext.version}.vsix`));
   // Marks the folder as a package for the installer, and names the version the setup dialog shows.
   writeFileSync(join(setup, "PACKAGED"), `${pkg.version}\n`);
 
   mkdirSync(DIST, { recursive: true });
-  const cli = join(REPO, "node_modules", ".bin", "streamdeck");
-  execFileSync(cli, ["pack", plugin, "--output", DIST, "--force", "--no-update-check", "--no-file-list"], { stdio: "inherit" });
+  // The Elgato CLI's own script, on this Node: no .cmd shim on Windows.
+  const cli = join(REPO, "node_modules", "@elgato", "cli", "bin", "streamdeck.mjs");
+  execFileSync(process.execPath, [cli, "pack", plugin, "--output", DIST, "--force", "--no-update-check", "--no-file-list"], { stdio: "inherit" });
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

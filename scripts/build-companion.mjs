@@ -2,13 +2,12 @@
 // Packs the Kiro companion extension (extension/) into a .vsix that `kiro --install-extension`
 // accepts. A .vsix is a zip: [Content_Types].xml, extension.vsixmanifest, extension/*.
 // Run after `npm run build`, which bundles extension/dist/extension.js.
-// No dependencies beyond Node.js and macOS's /usr/bin/zip.
+// No dependencies beyond Node.js (scripts/lib/zip.mjs writes the archive).
 
-import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zip } from "./lib/zip.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const EXT = join(REPO, "extension");
@@ -51,17 +50,12 @@ const manifest = `<?xml version="1.0" encoding="utf-8"?>
 </PackageManifest>
 `;
 
-const stage = mkdtempSync(join(tmpdir(), "kiro-companion-"));
-try {
-  writeFileSync(join(stage, "[Content_Types].xml"), contentTypes);
-  writeFileSync(join(stage, "extension.vsixmanifest"), manifest);
-  for (const f of FILES) {
-    mkdirSync(dirname(join(stage, "extension", f)), { recursive: true });
-    copyFileSync(join(EXT, f), join(stage, "extension", f));
-  }
-  rmSync(out, { force: true }); // zip adds to an existing archive instead of replacing it
-  execFileSync("/usr/bin/zip", ["-q", "-X", "-r", out, "[Content_Types].xml", "extension.vsixmanifest", "extension"], { cwd: stage });
-} finally {
-  rmSync(stage, { recursive: true, force: true });
-}
+writeFileSync(
+  out,
+  zip([
+    { name: "[Content_Types].xml", data: contentTypes },
+    { name: "extension.vsixmanifest", data: manifest },
+    ...FILES.map((f) => ({ name: `extension/${f}`, data: readFileSync(join(EXT, f)) })),
+  ]),
+);
 console.log(`${relative(REPO, out)}  (${pkg.publisher}.${pkg.name} ${pkg.version})`);

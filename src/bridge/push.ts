@@ -5,6 +5,7 @@
 // file name or code, and the plugin never acts on anything that comes back.
 
 import { inQuietHours } from "./config";
+import { idleStep, parseIdle, type DesktopOS } from "./desktop";
 import type { Logger } from "./logger";
 import type { Runner } from "./system";
 
@@ -143,8 +144,7 @@ function formatSeconds(seconds: number): string {
 
 /** Seconds since the last keyboard or mouse input, from `ioreg -c IOHIDSystem` (HIDIdleTime is in ns). */
 export function parseIdleSeconds(ioreg: string): number | undefined {
-  const m = /"HIDIdleTime" = (\d+)/.exec(ioreg);
-  return m ? Number(m[1]) / 1e9 : undefined;
+  return parseIdle("darwin", ioreg);
 }
 
 export type Fetch = (
@@ -159,6 +159,8 @@ export interface PusherOptions {
   log: Logger;
   now?: () => Date;
   fetch?: Fetch;
+  /** Reads the time since the last input the way this desktop can (desktop.ts). */
+  os?: DesktopOS;
 }
 
 /** The same event for the same session is pushed at most once a minute. */
@@ -280,8 +282,12 @@ export class Pusher {
     }
   }
 
+  /** Undefined when this desktop cannot tell (then pushes always go out). */
   private async idleSeconds(): Promise<number | undefined> {
-    const result = await this.options.run("/usr/sbin/ioreg", ["-c", "IOHIDSystem", "-d", "4"]);
-    return result.ok ? parseIdleSeconds(result.stdout) : undefined;
+    const os = this.options.os ?? "darwin";
+    const step = idleStep(os);
+    if (!step) return undefined;
+    const result = await this.options.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
+    return result.ok ? parseIdle(os, result.stdout) : undefined;
   }
 }

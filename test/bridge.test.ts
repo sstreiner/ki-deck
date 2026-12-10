@@ -1,7 +1,9 @@
-// End to end: the real hooks/kd-hook script talks to a running bridge over a temporary socket.
+// End to end: the real kd-hook (a test build, test/global-setup.ts) talks to a running bridge
+// over a temporary socket, or a named pipe on Windows. The bridge uses the macOS desktop here
+// (its commands are recorded, not run), and kd-hook macOS's rules for IDE and CLI, unless a test
+// says otherwise, so these run the same on every OS.
 
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Bridge, bridgePaths } from "../src/bridge";
 import { silentLogger } from "../src/bridge/logger";
 import type { RunResult } from "../src/bridge/system";
+import { runHook, type HookOptions } from "./support/kd-hook";
 
-const KD_HOOK = join(import.meta.dirname, "..", "hooks", "kd-hook");
 const home = mkdtempSync(join(tmpdir(), "sdk-"));
 const paths = bridgePaths(home);
 const commands: Array<{ cmd: string; args: string[] }> = [];
@@ -24,25 +26,15 @@ const bridge = new Bridge({
   bins: {},
   isAlive: () => true,
   tickMs: 60_000,
+  platform: "darwin",
   run: async (cmd, args): Promise<RunResult> => {
     commands.push({ cmd, args });
     return { ok: true, stdout: "", stderr: "" };
   },
 });
 
-function hook(args: string[], event: object, env: Record<string, string> = {}, viaShell = false) {
-  const command = viaShell ? ["-c", `"${KD_HOOK}" ${args.join(" ")}`] : [KD_HOOK, ...args];
-  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn("/bin/sh", command, {
-      env: { PATH: process.env.PATH ?? "", HOME: home, KI_DECK_HOME: home, ...env },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(JSON.stringify(event));
-  });
+function hook(args: string[], event: object, env: Record<string, string> = {}, viaShell = false, options: HookOptions = {}) {
+  return runHook(home, args, event, env, { viaShell, ...options });
 }
 
 function get(path: string): Promise<unknown> {
@@ -58,7 +50,6 @@ function get(path: string): Promise<unknown> {
 }
 
 beforeAll(async () => {
-  mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
   writeFileSync(paths.config, JSON.stringify({ notifications: { quietHours: "", minTurnSeconds: 30 } }));
   await bridge.start();
 });
@@ -121,29 +112,33 @@ describe("bridge with kd-hook", () => {
 
   it("takes the terminal of kiro-cli 3.x from the TUI above its detached agent process", async () => {
     // The process chain seen live: agent node (no tty) -> bun TUI (ttys002) -> kiro-cli (ttys002).
-    const bin = join(home, "fake-ps");
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(
-      join(bin, "ps"),
-      [
-        "#!/bin/sh",
-        'for a; do pid=$a; done # the last argument is the pid',
-        'case "$pid" in',
-        '  9001) echo " 9002 ttys002  /Users/me/Library/Application Support/kiro-cli/bun" ;;',
-        '  9002) echo " 9003 ttys002  kiro-cli" ;;',
-        '  *) echo " 9001 ??       /Users/me/Library/Application Support/kiro-cli/node" ;;',
-        "esac",
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-    const env = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+    // The hook's parent is this test process ("*"), standing in for the agent.
+    const procs = {
+      "9001": { ppid: 9002, tty: "ttys002", exe: "/Users/me/Library/Application Support/kiro-cli/bun" },
+      "9002": { ppid: 9003, tty: "ttys002", exe: "kiro-cli" },
+      "*": { ppid: 9001, tty: "??", exe: "/Users/me/Library/Application Support/kiro-cli/node" },
+    };
     // Inside Kiro's integrated terminal the agent inherits Kiro's bundle ID: still a CLI session.
-    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "cli-kiro-term", cwd: "/tmp/shop" }, { ...env, __CFBundleIdentifier: "dev.kiro.desktop", TERM_PROGRAM: "kiro" });
-    expect(bridge.registry.get("cli-kiro-term")).toMatchObject({ surface: "cli", origin: { tty: "ttys002", bundle: "dev.kiro.desktop", pid: process.pid } });
+    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "cli-kiro-term", cwd: "/tmp/shop" }, { __CFBundleIdentifier: "dev.kiro.desktop", TERM_PROGRAM: "kiro" }, false, { procs });
+    expect(bridge.registry.get("cli-kiro-term")).toMatchObject({
+      surface: "cli",
+      origin: { tty: "ttys002", bundle: "dev.kiro.desktop", pid: process.pid, ancestors: [process.pid, 9001, 9002, 9003] },
+    });
     // Terminal.app: the tab is found by this tty.
-    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "cli-terminal", cwd: "/tmp/shop" }, { ...env, __CFBundleIdentifier: "com.apple.Terminal", TERM_PROGRAM: "Apple_Terminal" });
+    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "cli-terminal", cwd: "/tmp/shop" }, { __CFBundleIdentifier: "com.apple.Terminal", TERM_PROGRAM: "Apple_Terminal" }, false, { procs });
     expect(bridge.registry.get("cli-terminal")?.origin.tty).toBe("ttys002");
+  });
+
+  it("tells a Kiro IDE chat from kiro-cli by the harness executable where there are no bundle IDs", async () => {
+    // Windows: the IDE's agent runs inside Kiro.exe, which starts hooks through cmd.exe.
+    const windows: HookOptions = { originOS: "windows", procs: { "*": { ppid: 7000, exe: "Kiro.exe" }, "7000": { ppid: 1, exe: "explorer.exe" } } };
+    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "win-ide", cwd: "C:\\Users\\me\\shop" }, {}, false, windows);
+    expect(bridge.registry.get("win-ide")).toMatchObject({ surface: "ide", workspace: "shop", origin: { bundle: "dev.kiro.desktop", pid: process.pid } });
+    // kiro-cli in Kiro's integrated terminal: CLI, in that Kiro window.
+    const cli: HookOptions = { originOS: "windows", procs: { "*": { ppid: 7001, exe: "kiro-cli.exe" }, "7001": { ppid: 7002, exe: "pwsh.exe" } } };
+    await hook(["observe"], { hook_event_name: "SessionStart", session_id: "win-cli", cwd: "C:\\Users\\me\\shop" }, { TERM_PROGRAM: "kiro" }, false, cli);
+    expect(bridge.registry.get("win-cli")).toMatchObject({ surface: "cli", origin: { bundle: "dev.kiro.desktop", ancestors: [process.pid, 7001, 7002] } });
+    for (const id of ["win-ide", "win-cli"]) bridge.registry.dismiss(id);
   });
 
   it("keeps sessions whose process still runs when Stream Deck reports that Kiro quit", async () => {
@@ -159,17 +154,17 @@ describe("bridge with kd-hook", () => {
     expect(commands[0]?.cmd).toBe("/usr/bin/osascript");
     expect(commands[0]?.args.at(-1)).toBe("UUID-1");
   });
-  it("reports usage as unavailable without kiro-cli", async () => {
+  it("reports usage as unavailable without a Kiro window or kiro-cli", async () => {
     expect(await bridge.usage.refresh()).toBe(false);
-    expect(bridge.usage.state.error).toBe("kiro-cli not found; usage needs it");
+    expect(bridge.usage.state.error).toBe("open a Kiro window (companion 0.9.0 or later) or install kiro-cli");
     expect(await get("/v1/health")).not.toHaveProperty("usage");
   });
 });
 
 describe("bridge usage", () => {
-  // The gate test sends no observe event, so its tool call is not counted. Five sessions: two
-  // iTerm2, the two kiro-cli 3.x terminal ones and the IDE one.
-  const sofar = { sessions: 5, prompts: 1, turns: 1, toolCalls: 1 };
+  // The gate test sends no observe event, so its tool call is not counted. Seven sessions: two
+  // iTerm2, the two kiro-cli 3.x terminal ones, the two Windows ones and the IDE one.
+  const sofar = { sessions: 7, prompts: 1, turns: 1, toolCalls: 1 };
 
   it("counts today's activity live, as the ledger records it", () => {
     expect(bridge.today.value).toMatchObject(sofar);

@@ -1,10 +1,10 @@
 // Read-only settings metadata for Kiro IDE sessions. Kiro owns these files; this module never
 // writes them and treats their undocumented schema as optional input.
 
-import { createHash } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseSettings, type Choice, type SessionSettingsView, type Setting } from "./deck";
+import { kiroWorkspaceKey, samePath } from "./paths";
 import type { Session } from "./sessions";
 
 export interface IdeSessionMetadata {
@@ -138,15 +138,14 @@ export class IdeSettings {
     if (!SESSION_ID.test(sessionId) || !workspace) return undefined;
     try {
       const root = await realpath(workspace);
-      const hash = createHash("sha256").update(root).digest("hex").slice(0, 16);
-      const handle = await open(join(this.sessionsDir, hash, sessionId, "session.json"), "r");
+      const handle = await open(join(this.sessionsDir, kiroWorkspaceKey(root), sessionId, "session.json"), "r");
       try {
         const stats = await handle.stat();
         if (!stats.isFile() || stats.size > MAX_SESSION_BYTES) return undefined;
         const parsed = JSON.parse(await handle.readFile("utf8")) as Record<string, unknown>;
         if (!parsed || typeof parsed !== "object" || parsed.id !== sessionId) return undefined;
         const roots = [...stringArray(parsed.workspacePaths), ...stringArray(parsed.rootPaths)];
-        if (roots.length > 0 && !roots.includes(root)) return undefined;
+        if (roots.length > 0 && !roots.some((r) => samePath(r, root))) return undefined;
         const display = parsed.contextSnapshotModelDisplay as Record<string, unknown> | undefined;
         return {
           ...(text(parsed.modelId) ? { modelId: text(parsed.modelId) } : {}),

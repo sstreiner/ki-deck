@@ -1,0 +1,10 @@
+# Shell scripts run on macOS and Linux: always LF, also in a Windows checkout (whose package
+# would otherwise ship them with CRLF). Windows command scripts need CRLF.
+*.sh text eol=lf
+bin/ki-deck text eol=lf
+scripts/pkg/install/preinstall text eol=lf
+scripts/pkg/install/postinstall text eol=lf
+*.cmd text eol=crlf
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf

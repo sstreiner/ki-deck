@@ -10,9 +10,11 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { install } from "./install/core.mjs";
 import { macos } from "./install/macos.mjs";
+import { spawnTarget } from "./install/spawn.mjs";
+import { windows } from "./install/windows.mjs";
 
-if (process.platform !== "darwin") {
-  console.error("install: macOS only for now (MULTIOS.md has the plan for Windows)");
+if (process.platform !== "darwin" && process.platform !== "win32") {
+  console.error("install: macOS and Windows only for now (Linux is planned)");
   process.exit(1);
 }
 
@@ -26,11 +28,14 @@ const flushed = () => new Promise((resolve) => process.stdout.write("", () => re
 const run = async (cmd, args, options = {}) => {
   if (options.inherit) await flushed();
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
+    const target = spawnTarget(cmd, args);
+    const child = spawn(target.file, target.args, {
       cwd: options.cwd,
       env: process.env,
       stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
       timeout: options.timeoutMs,
+      windowsVerbatimArguments: target.verbatim,
+      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -71,5 +76,5 @@ process.exitCode = await install(process.argv.slice(2), {
   out: (text) => process.stdout.write(`${text}\n`),
   err: (text) => process.stderr.write(`${text}\n`),
   run,
-  platform: macos(home, process.env),
+  platform: process.platform === "win32" ? windows(home, process.env) : macos(home, process.env),
 });

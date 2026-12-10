@@ -1,10 +1,13 @@
-// HTTP over a Unix domain socket. The socket file is mode 0600 inside a 0700 directory,
-// so only the current user can connect; there is no TCP listener and no token.
+// HTTP over a local stream (src/bridge/endpoint.ts): a Unix domain socket on macOS and Linux,
+// mode 0600 inside a 0700 directory, so only the current user can connect; a named pipe on
+// Windows, whose default ACL lets other users read but not write. There is no TCP listener and
+// no token. kd-hook also checks that the server runs as its own user before trusting a gate.
 
 import { chmod, mkdir, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { dirname } from "node:path";
+import { isPipe } from "./endpoint";
 import type { Logger } from "./logger";
 import type { HookEvent, HookMeta } from "./sessions";
 
@@ -35,6 +38,8 @@ export interface Handlers {
   companionContext(body: unknown): Reply;
   /** Correlated result of a session setting command sent to one companion. */
   companionConfigResult(body: unknown): Reply;
+  /** Correlated result of a usage command sent to one companion. */
+  companionUsageResult(body: unknown): Reply;
   /** `ki-deck report`: writes (and opens) the activity report. */
   report(body: Record<string, unknown>): Promise<Reply>;
   /** `ki-deck push test`: sends one test push. */
@@ -52,8 +57,9 @@ export interface BridgeServer {
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // file writes carry the whole file in tool_input
 
 export async function listen(socketPath: string, handlers: Handlers, log: Logger): Promise<BridgeServer> {
-  await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
-  await removeStaleSocket(socketPath);
+  const pipe = isPipe(socketPath);
+  if (!pipe) await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
+  await removeStaleSocket(socketPath, pipe);
 
   const server = createServer((req, res) => {
     route(req, res, handlers).catch((err: unknown) => {
@@ -68,20 +74,24 @@ export async function listen(socketPath: string, handlers: Handlers, log: Logger
       resolve();
     });
   });
-  await chmod(socketPath, 0o600);
+  if (!pipe) await chmod(socketPath, 0o600);
   log.info(`bridge listening on ${socketPath}`);
 
   return {
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await unlink(socketPath).catch(() => undefined);
+      if (!pipe) await unlink(socketPath).catch(() => undefined);
     },
   };
 }
 
-/** A socket file left by a crashed plugin blocks listen(); remove it unless something answers. */
-async function removeStaleSocket(socketPath: string): Promise<void> {
+/**
+ * A socket file left by a crashed plugin blocks listen(); remove it unless something answers.
+ * A named pipe goes away with its process, so there is nothing to remove, but a running bridge
+ * still answers the probe.
+ */
+async function removeStaleSocket(socketPath: string, pipe: boolean): Promise<void> {
   const answered = await new Promise<boolean>((resolve) => {
     const probe = connect(socketPath);
     const done = (alive: boolean) => {
@@ -93,7 +103,7 @@ async function removeStaleSocket(socketPath: string): Promise<void> {
     probe.setTimeout(300, () => done(false));
   });
   if (answered) throw new Error(`another bridge is already listening on ${socketPath}`);
-  await unlink(socketPath).catch(() => undefined);
+  if (!pipe) await unlink(socketPath).catch(() => undefined);
 }
 
 async function route(req: IncomingMessage, res: ServerResponse, handlers: Handlers): Promise<void> {
@@ -111,6 +121,11 @@ async function route(req: IncomingMessage, res: ServerResponse, handlers: Handle
   if (req.method === "POST" && path === "/v1/companion/config-result") {
     const body = await readObject(req, res);
     if (body !== undefined) reply(res, handlers.companionConfigResult(body));
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/companion/usage-result") {
+    const body = await readObject(req, res);
+    if (body !== undefined) reply(res, handlers.companionUsageResult(body));
     return;
   }
   if (req.method === "POST" && path === "/v1/report") {
@@ -205,6 +220,11 @@ function closeSignal(res: ServerResponse): AbortSignal {
 
 function metaFrom(req: IncomingMessage): HookMeta {
   const pid = header(req, "x-kd-pid");
+  const ancestors = header(req, "x-kd-ancestors")
+    .split(",")
+    .filter((p) => /^\d{1,9}$/.test(p) && Number(p) > 1)
+    .map(Number)
+    .slice(0, 8);
   return {
     surface: header(req, "x-kd-surface") === "ide" ? "ide" : "cli",
     bundle: header(req, "x-kd-bundle"),
@@ -213,6 +233,7 @@ function metaFrom(req: IncomingMessage): HookMeta {
     tmuxPane: header(req, "x-kd-tmux-pane"),
     tty: header(req, "x-kd-tty"),
     ...(/^\d{1,9}$/.test(pid) && Number(pid) > 1 ? { pid: Number(pid) } : {}),
+    ...(ancestors.length ? { ancestors } : {}),
   };
 }
 

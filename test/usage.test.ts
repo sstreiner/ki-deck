@@ -341,7 +341,7 @@ describe("today", () => {
   });
 
   it("names the ledger file by local date", () => {
-    expect(ledgerFile("/d", new Date(2026, 10, 9, 23, 59))).toBe("/d/events-2026-11-09.jsonl");
+    expect(ledgerFile("/d", new Date(2026, 10, 9, 23, 59))).toBe(join("/d", "events-2026-11-09.jsonl"));
   });
 
   it("starts from today's file, then counts live, and starts over at midnight", async () => {

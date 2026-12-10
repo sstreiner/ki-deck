@@ -2,16 +2,16 @@
 // alternatives (each a list of commands), tried in order until one fully succeeds.
 // AppleScript receives values as argv, never through string building.
 
-import type { Executables } from "./system";
+import { openFile, type DesktopOS, type Step } from "./desktop";
+import { isWithin } from "./paths";
 import type { Session } from "./sessions";
+import type { Executables } from "./system";
 
-export interface Step {
-  cmd: string;
-  args: string[];
-}
+export type { Step };
 
 export type FocusPlan = Step[][];
 
+/** The Kiro IDE's ID on every OS: kd-hook reports it for IDE chats and Kiro's own terminal. */
 const KIRO_BUNDLE = "dev.kiro.desktop";
 const OPEN = "/usr/bin/open";
 const OSASCRIPT = "/usr/bin/osascript";
@@ -56,15 +56,14 @@ end run`;
 const activate = (bundle: string): Step => ({ cmd: OPEN, args: ["-b", bundle] });
 const openIn = (bundle: string, path: string): Step => ({ cmd: OPEN, args: ["-b", bundle, path] });
 
-/** Longest open IDE workspace folder that contains `cwd`. */
+/** Longest open IDE workspace folder that contains `cwd` (Windows paths compare without case). */
 export function ideRootFor(cwd: string, ideRoots: string[]): string | undefined {
-  return ideRoots
-    .filter((root) => cwd === root || cwd.startsWith(root.endsWith("/") ? root : `${root}/`))
-    .sort((a, b) => b.length - a.length)[0];
+  return ideRoots.filter((root) => isWithin(cwd, root)).sort((a, b) => b.length - a.length)[0];
 }
 
 /** `transcript`: a deck session's Markdown transcript, its only window. */
-export function planFocus(s: Session, ideRoots: string[], bins: Executables, transcript?: string): FocusPlan {
+export function planFocus(s: Session, ideRoots: string[], bins: Executables, transcript?: string, os: DesktopOS = "darwin"): FocusPlan {
+  if (os === "win32" || os === "linux") return planByPath(s, ideRoots, bins, transcript, os);
   const plans: FocusPlan = [];
   const o = s.origin;
 
@@ -107,7 +106,41 @@ export function planFocus(s: Session, ideRoots: string[], bins: Executables, tra
   return plans;
 }
 
-/** The app to bring forward from a notification click. */
+/**
+ * Windows and Linux have no bundle IDs to open a folder with: the Kiro app is started by path
+ * with the folder, which hands it to the running Kiro (single instance, as in VS Code), and
+ * that raises the window that has it open. Never without a folder: that may open a new window.
+ * Terminals cannot be raised by session there; tmux panes are still selected on Linux.
+ */
+function planByPath(s: Session, ideRoots: string[], bins: Executables, transcript: string | undefined, os: "win32" | "linux"): FocusPlan {
+  const plans: FocusPlan = [];
+  const kiro = bins.kiroApp;
+  if (s.surface === "deck") {
+    if (transcript) {
+      if (kiro) plans.push([{ cmd: kiro, args: [transcript] }]);
+      plans.push([openFile(transcript, os)]);
+    }
+    return plans;
+  }
+  if (s.surface === "ide") {
+    if (kiro && s.cwd) plans.push([{ cmd: kiro, args: [s.cwd] }]);
+    return plans;
+  }
+  const o = s.origin;
+  if (os === "linux" && o.tmuxPane && bins.tmux) {
+    plans.push([
+      { cmd: bins.tmux, args: ["select-window", "-t", o.tmuxPane] },
+      { cmd: bins.tmux, args: ["select-pane", "-t", o.tmuxPane] },
+    ]);
+  }
+  if (o.bundle === KIRO_BUNDLE && kiro) {
+    const root = ideRootFor(s.cwd, ideRoots);
+    if (root) plans.push([{ cmd: kiro, args: [root] }]);
+  }
+  return plans;
+}
+
+/** The app to bring forward from a notification click (macOS). */
 export function appBundleFor(s: Session): string {
   return s.surface === "ide" || s.surface === "deck" ? KIRO_BUNDLE : s.origin.bundle || "com.apple.Terminal";
 }

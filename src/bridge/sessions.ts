@@ -24,6 +24,8 @@ export interface Origin {
   tmuxPane: string;
   tty: string;
   pid?: number; // the agent harness process
+  /** The harness and its ancestors, nearest first: finds the IDE terminal kiro-cli runs in. */
+  ancestors?: number[];
 }
 
 export interface HookMeta extends Origin {
@@ -423,6 +425,7 @@ export class SessionRegistry {
     o.tmuxPane = meta.tmuxPane || o.tmuxPane;
     o.tty = meta.tty || o.tty;
     o.pid = meta.pid ?? o.pid;
+    if (meta.ancestors?.length) o.ancestors = meta.ancestors;
   }
 
   private removePending(s: Session, toolName: string, input: unknown): ToolCall | undefined {

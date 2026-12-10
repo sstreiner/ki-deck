@@ -5,14 +5,21 @@
 
 import { randomUUID } from "node:crypto";
 import { ideRootFor } from "./focus";
+import { isAbsolutePath } from "./paths";
 
 export type ConfigId = "model" | "effortLevel" | "autopilot";
 
 /** What a window does when the bridge sends it a command. */
 export type CompanionCommand =
   | { kind: "focus"; sessionId: string }
-  | { kind: "terminal"; tty: string }
-  | { kind: "set_config"; requestId: string; sessionId: string; configId: ConfigId; value: string };
+  /**
+   * Show the integrated terminal kiro-cli runs in: the one whose shell is among `pids` (the
+   * agent's ancestors, any OS), else the one on `tty` (macOS and Linux; "" when unknown).
+   */
+  | { kind: "terminal"; tty: string; pids?: number[] }
+  | { kind: "set_config"; requestId: string; sessionId: string; configId: ConfigId; value: string }
+  /** Ask the window's agent for the account's usage (`_kiro/account/getUsage`) and post the result back. */
+  | { kind: "usage"; requestId: string };
 
 export interface CompanionConfigResult {
   ok: boolean;
@@ -20,10 +27,22 @@ export interface CompanionConfigResult {
   error?: string;
 }
 
+/** What a window posts back for a `usage` command: Kiro's getUsage result, or why there is none. */
+export interface CompanionUsageResult {
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+}
+
+/** Commands a companion understands beyond focus, terminal and set_config (it lists them in its hello). */
+export type CompanionFeature = "usage";
+
 export interface CompanionInfo {
   pid: number;
   version: string;
   folders: string[];
+  /** Companions before 0.9.0 send none and skip commands they do not know. */
+  features?: CompanionFeature[];
 }
 
 interface Link {
@@ -40,21 +59,33 @@ interface PendingConfig {
   timer: NodeJS.Timeout;
 }
 
+interface PendingUsage {
+  link: Link;
+  resolve: (result: unknown) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
 const MAX_FOLDERS = 64;
 const CONFIG_TIMEOUT_MS = 12_000;
+/** The companion gives Kiro's agent 10 s; a window that has not answered after this is skipped. */
+const USAGE_TIMEOUT_MS = 12_000;
+const FEATURES: readonly CompanionFeature[] = ["usage"];
 
 /** Reads the hello a companion sends when it opens its stream. Undefined when unusable. */
 export function parseCompanionInfo(value: unknown): CompanionInfo | undefined {
-  const v = value as { pid?: unknown; version?: unknown; folders?: unknown } | null;
+  const v = value as { pid?: unknown; version?: unknown; folders?: unknown; features?: unknown } | null;
   if (typeof v !== "object" || v === null) return undefined;
   if (typeof v.pid !== "number" || !Number.isInteger(v.pid) || v.pid <= 1) return undefined;
-  const folders = Array.isArray(v.folders) ? v.folders.filter((f): f is string => typeof f === "string" && f.startsWith("/")).slice(0, MAX_FOLDERS) : [];
-  return { pid: v.pid, version: typeof v.version === "string" ? v.version.slice(0, 32) : "", folders };
+  const folders = Array.isArray(v.folders) ? v.folders.filter((f): f is string => typeof f === "string" && isAbsolutePath(f)).slice(0, MAX_FOLDERS) : [];
+  const features = Array.isArray(v.features) ? FEATURES.filter((f) => (v.features as unknown[]).includes(f)) : [];
+  return { pid: v.pid, version: typeof v.version === "string" ? v.version.slice(0, 32) : "", folders, features };
 }
 
 export class Companions {
   private readonly links = new Set<Link>();
   private readonly pendingConfig = new Map<string, PendingConfig>();
+  private readonly pendingUsage = new Map<string, PendingUsage>();
   private readonly ownerGenerations = new Map<string, number>();
 
   /** A companion opened its stream. Returns what to call when the stream closes. */
@@ -70,7 +101,68 @@ export class Companions {
         this.pendingConfig.delete(id);
         pending.reject(new Error("Kiro companion disconnected"));
       }
+      for (const [id, pending] of this.pendingUsage) {
+        if (pending.link !== link) continue;
+        clearTimeout(pending.timer);
+        this.pendingUsage.delete(id);
+        pending.reject(new Error("Kiro companion disconnected"));
+      }
     };
+  }
+
+  /** True when a connected window can report the account's usage. */
+  canReportUsage(): boolean {
+    return [...this.links].some((link) => link.info.features?.includes("usage"));
+  }
+
+  /**
+   * The account's usage from the first window that reports it, newest window first (every
+   * window is signed in to the same account). `parse` decides what counts as an answer; when no
+   * window gives one, this rejects with the last reason.
+   */
+  async requestUsage<T>(parse: (result: unknown) => T): Promise<T> {
+    const links = [...this.links].reverse().filter((link) => link.info.features?.includes("usage"));
+    if (!links.length) throw new Error("no Kiro window with companion 0.9.0 or later is open");
+    let last: unknown;
+    for (const link of links) {
+      if (!this.links.has(link)) continue; // closed while an earlier window was asked
+      try {
+        return parse(await this.askUsage(link));
+      } catch (error) {
+        last = error;
+      }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
+  }
+
+  /** Completes a usage request only when the result came from the window that received it. */
+  settleUsage(pid: number, requestId: string, result: CompanionUsageResult): boolean {
+    const pending = this.pendingUsage.get(requestId);
+    if (!pending || pending.link.info.pid !== pid) return false;
+    clearTimeout(pending.timer);
+    this.pendingUsage.delete(requestId);
+    if (result.ok) pending.resolve(result.result);
+    else pending.reject(new Error(result.error || "Kiro did not return usage"));
+    return true;
+  }
+
+  private askUsage(link: Link): Promise<unknown> {
+    const requestId = `usage-${randomUUID()}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingUsage.delete(requestId);
+        reject(new Error("the Kiro window did not answer the usage request"));
+      }, USAGE_TIMEOUT_MS);
+      timer.unref();
+      this.pendingUsage.set(requestId, { link, resolve, reject, timer });
+      try {
+        link.write(`${JSON.stringify({ kind: "usage", requestId } satisfies CompanionCommand)}\n`);
+      } catch (error) {
+        clearTimeout(timer);
+        this.pendingUsage.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   /** The companion in process `pid` reported this session. True when its owner changed. */

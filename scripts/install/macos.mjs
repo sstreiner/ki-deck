@@ -1,6 +1,6 @@
 // @ts-check
 // macOS specifics of the installer (core.mjs): app versions, Stream Deck's folders and restart,
-// and the PATH a new terminal gets.
+// the kd-hook build for this Mac, and the PATH a new terminal gets.
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -33,6 +33,18 @@ export function macos(home, env, { probeTimeoutMs = 10_000 } = {}) {
   const shell = env.SHELL || "/bin/zsh";
 
   return {
+    style: "posix",
+    machine: "Mac",
+    // The ki-deck command (sh) talks to the bridge with curl and hashes paths with shasum.
+    requiredTools: ["curl", "shasum"],
+    offersNotifier: true,
+
+    // The Mac's own architecture, also when this Node runs under Rosetta: the arm64 kd-hook
+    // must not depend on Rosetta being installed.
+    kdHookTarget() {
+      return ["darwin", quiet("/usr/sbin/sysctl", ["-n", "hw.optional.arm64"]) === "1" ? "arm64" : "amd64"];
+    },
+
     checkSystem() {
       const version = quiet("/usr/bin/sw_vers", ["-productVersion"]);
       if (!versionAtLeast(version, "13.0")) throw new Error(`macOS ${version || "(unknown version)"} is too old (13 or later required)`);

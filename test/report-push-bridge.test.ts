@@ -4,7 +4,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Bridge, bridgePaths } from "../src/bridge";
 import { silentLogger } from "../src/bridge/logger";
@@ -31,6 +31,7 @@ const bridge = new Bridge({
   isAlive: () => true,
   tickMs: 60_000,
   fetch,
+  platform: "darwin",
   run: async (cmd, args): Promise<RunResult> => {
     commands.push({ cmd, args });
     return { ok: true, stdout: "", stderr: "" };
@@ -86,8 +87,8 @@ describe("report and push through the bridge", () => {
     const { status, json } = await post("/v1/report", { days: 7 });
     expect(status).toBe(200);
     const file = String(json.path);
-    expect(file).toBe(join(home, "reports", file.split("/").pop()!));
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(file).toBe(join(home, "reports", basename(file)));
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600); // Windows: the profile's ACL
     expect(readFileSync(file, "utf8")).toContain("Last 7 days");
     expect(commands.at(-1)).toEqual({ cmd: "/usr/bin/open", args: [file] });
   });

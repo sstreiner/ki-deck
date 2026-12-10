@@ -12,6 +12,8 @@ import { askInput, companionCategory, parsePostedAsk } from "./companion";
 import { Companions, parseCompanionInfo, type CompanionConfigResult, type ConfigId } from "./companions";
 import { ConfigStore, type Config } from "./config";
 import { DeckHost, shortModelName, type Choice, type DeckAnswer, type DeckAsk, type DeckInit, type DeckView, type SessionSettingsView } from "./deck";
+import { desktopOS, openFile, type DesktopOS } from "./desktop";
+import { bridgeEndpoint } from "./endpoint";
 import { planFocus } from "./focus";
 import { IdeSettings } from "./ide-settings";
 import { Ledger } from "./ledger";
@@ -38,7 +40,8 @@ export interface BridgePaths {
 export function bridgePaths(base = process.env.KI_DECK_HOME || join(homedir(), ".ki-deck")): BridgePaths {
   return {
     base,
-    socket: join(base, "run", "bridge.sock"),
+    // A socket file, or a named pipe on Windows (src/bridge/endpoint.ts).
+    socket: bridgeEndpoint(base),
     config: join(base, "config.json"),
     data: join(base, "data"),
     lockdown: join(base, "lockdown"),
@@ -55,7 +58,7 @@ export interface BridgeOptions {
   bins?: Executables;
   isAlive?: (pid: number) => boolean;
   tickMs?: number;
-  /** Replaces the kiro-cli call, for tests. */
+  /** Replaces every usage source (deck session, Kiro window, kiro-cli), for tests. */
   fetchUsage?: () => Promise<UsageSnapshot>;
   /** Replaces `kiro-cli acp --agent-engine=v3` for deck sessions, for tests. */
   deckAgent?: { command: string; args: string[] };
@@ -63,6 +66,8 @@ export interface BridgeOptions {
   kiroSessionsDir?: string;
   /** Replaces the network call of push notifications, for tests. */
   fetch?: Fetch;
+  /** Whose desktop commands to use (focus, notifications, opening files); tests pick one. */
+  platform?: NodeJS.Platform;
 }
 
 /** The activity report covers this many days unless asked otherwise (1 to 366). */
@@ -123,7 +128,11 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
    */
   streamDeckConnected = false;
   private usageClient?: UsageClient;
+  /** Who answered the last successful usage fetch, for /v1/health. */
+  private usageSource?: "deck" | "kiro" | "kiro-cli";
   readonly paths: BridgePaths;
+  /** The desktop the bridge runs on (desktop.ts). */
+  readonly os: DesktopOS;
   private readonly log: Logger;
   private readonly now: () => number;
   private readonly run: Runner;
@@ -156,9 +165,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     super();
     this.log = options.logger;
     this.paths = options.paths ?? bridgePaths();
+    this.os = desktopOS(options.platform);
     this.now = options.now ?? Date.now;
     this.run = options.run ?? runCommand;
-    this.bins = options.bins ?? findExecutables();
+    this.bins = options.bins ?? findExecutables(options.platform);
     this.config = new ConfigStore(this.paths.config, this.log);
     this.today = new Today(this.paths.data, this.now);
     this.ledger = new Ledger(this.paths.data, this.log, (entry, at) => this.today.add(entry, at));
@@ -167,9 +177,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       run: this.run,
       log: this.log,
       now: () => new Date(this.now()),
+      os: this.os,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    this.notifier = new Notifier(() => this.settings, this.bins, this.run, () => new Date(this.now()), this.pusher);
+    this.notifier = new Notifier(() => this.settings, this.bins, this.run, () => new Date(this.now()), this.pusher, this.os);
     this.ideSettings = new IdeSettings(options.kiroSessionsDir ?? join(homedir(), ".kiro", "sessions"));
     this.registry = new SessionRegistry({
       mayNeedYouMs: () => this.settings.attention.mayNeedYouSeconds * 1000,
@@ -221,13 +232,33 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     return { activeMs: Math.max(activeSeconds, 5) * 1000, idleMs: Math.max(refreshMinutes, 1) * 60_000 };
   }
 
-  private fetchAccountUsage(): Promise<UsageSnapshot> {
+  /**
+   * The account's usage, from the first source that has it: a running deck session's kiro-cli,
+   * then an open Kiro window (its own agent answers the same `_kiro/account/getUsage`, so nothing
+   * is started), then a kiro-cli started for it. A window that cannot answer (not signed in, a
+   * hub that is not up yet, no answer in 12 s) falls through to kiro-cli.
+   */
+  private async fetchAccountUsage(): Promise<UsageSnapshot> {
     // While deck sessions run, their kiro-cli answers too: no second 300 MB process.
     const viaDeck = this.deck.request("_kiro/account/getUsage", {}, 30_000);
-    if (viaDeck) return viaDeck.then(parseUsage);
-    if (!this.bins.kiroCli) return Promise.reject(new Error("kiro-cli not found; usage needs it"));
+    if (viaDeck) return this.usageFrom("deck", parseUsage(await viaDeck));
+    let windowError: string | undefined;
+    if (this.companions.canReportUsage()) {
+      try {
+        return this.usageFrom("kiro", await this.companions.requestUsage(parseUsage));
+      } catch (err) {
+        windowError = err instanceof Error ? err.message : String(err);
+        if (this.bins.kiroCli) this.log.debug(`usage: the Kiro window did not report it (${windowError}); asking kiro-cli`);
+      }
+    }
+    if (!this.bins.kiroCli) throw new Error(windowError ?? "open a Kiro window (companion 0.9.0 or later) or install kiro-cli");
     this.usageClient ??= new UsageClient({ command: this.bins.kiroCli, env: toolEnv() });
-    return this.usageClient.fetch();
+    return this.usageFrom("kiro-cli", await this.usageClient.fetch());
+  }
+
+  private usageFrom(source: "deck" | "kiro" | "kiro-cli", snapshot: UsageSnapshot): UsageSnapshot {
+    this.usageSource = source;
+    return snapshot;
   }
 
   get settings(): Config {
@@ -242,6 +273,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     this.log.info(`executables: ${JSON.stringify(this.bins)}`);
     // Before the socket opens, so no event is counted both from the file and live.
     await this.today.load().catch((err: Error) => this.log.warn(`today: cannot read the ledger: ${err.message}`));
+    // kd-hook's markers and the companion's traces go here (on Windows there is no socket file in it).
+    await mkdir(join(this.paths.base, "run"), { recursive: true, mode: 0o700 });
     this.server = await listen(
       this.paths.socket,
       {
@@ -250,6 +283,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         companionConnect: (hello, write) => this.onCompanionConnect(hello, write),
         companionContext: (body) => this.onCompanionContext(body),
         companionConfigResult: (body) => this.onCompanionConfigResult(body),
+        companionUsageResult: (body) => this.onCompanionUsageResult(body),
         report: async (body) => {
           try {
             const days = typeof body.days === "number" ? body.days : undefined;
@@ -359,7 +393,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     else next.delete(category);
     const tmp = `${this.paths.gated}.${process.pid}.tmp`;
     await writeFile(tmp, GATE_CATEGORIES.filter((c) => next.has(c)).map((c) => `${c}\n`).join(""), { mode: 0o600 });
-    await rename(tmp, this.paths.gated);
+    await replaceFile(tmp, this.paths.gated);
     this.applyGated(next);
   }
 
@@ -390,10 +424,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   /** Runs the focus plan (src/bridge/focus.ts): each way is tried until one fully succeeds. */
   private async raiseWindow(s: Session, transcript: string | undefined): Promise<boolean> {
     const ideRoots = [...this.registry.all().filter((x) => x.surface === "ide" && x.cwd).map((x) => x.cwd), ...this.companions.list().flatMap((c) => c.folders)];
-    for (const attempt of planFocus(s, ideRoots, this.bins, transcript)) {
+    for (const attempt of planFocus(s, ideRoots, this.bins, transcript, this.os)) {
       let ok = true;
       for (const step of attempt) {
-        const result = await this.run(step.cmd, step.args);
+        const result = await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
         if (!result.ok) {
           this.log.debug(`focus step failed: ${step.cmd} ${result.stderr.trim()}`);
           ok = false;
@@ -408,11 +442,13 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   /** Asks the companion of the session's Kiro window to show the chat, or the terminal kiro-cli runs in. */
   private showInWindow(s: Session): boolean {
     if (s.surface === "ide") return this.companions.send(s.id, s.cwd, { kind: "focus", sessionId: s.id });
-    const tty = s.origin.tty;
-    if (s.surface === "cli" && s.origin.bundle === KIRO_BUNDLE && /^ttys?\d{1,4}$/.test(tty)) {
-      return this.companions.send(s.id, s.cwd, { kind: "terminal", tty });
-    }
-    return false;
+    if (s.surface !== "cli" || s.origin.bundle !== KIRO_BUNDLE) return false;
+    // The companion finds the terminal by its shell among the agent's ancestors (any OS), or by
+    // the tty (companions before 0.8.0 only know that one).
+    const tty = /^(ttys?\d{1,4}|pts\/\d{1,4})$/.test(s.origin.tty) ? s.origin.tty : "";
+    const pids = s.origin.ancestors ?? [];
+    if (!tty && pids.length === 0) return false;
+    return this.companions.send(s.id, s.cwd, { kind: "terminal", tty, ...(pids.length ? { pids } : {}) });
   }
 
   acknowledge(id: string): void {
@@ -449,7 +485,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const file = join(dir, `kiro-report-${localDate(now)}.html`);
     await writeFile(file, html, { mode: 0o600 });
     if (options.open !== false) {
-      const opened = await this.run("/usr/bin/open", [file]);
+      const step = openFile(file, this.os);
+      const opened = await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
       if (!opened.ok) throw new Error(`could not open ${file}: ${opened.stderr.trim()}`);
     }
     this.log.info(`report: ${span} days written to ${file}`);
@@ -486,7 +523,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
    * so a report that arrives while Kiro still runs cannot clear live sessions.
    */
   applicationTerminated(application: string): void {
-    if (application !== KIRO_BUNDLE && !/\bKiro(\.app)?$/.test(application)) return;
+    // macOS reports the bundle ID or the app, Windows the executable ("Kiro.exe").
+    if (application !== KIRO_BUNDLE && !/\bKiro(\.app)?$/.test(application) && !/(^|[\\/])Kiro\.exe$/i.test(application)) return;
     this.log.info(`Stream Deck reports that ${application} quit`);
     const fromKiro = (s: Session) => s.surface === "ide" || s.origin.bundle === KIRO_BUNDLE;
     if (this.registry.removeWhere((s) => fromKiro(s) && !this.registry.harnessAlive(s), "app-quit")) this.changed();
@@ -632,6 +670,26 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       ...(typeof value.error === "string" ? { error: value.error.slice(0, 500) } : {}),
     };
     return this.companions.settleConfig(value.pid, value.requestId, result) ? { status: 204 } : { status: 404, body: "unknown setting request" };
+  }
+
+  /** Completes a usage request sent to one companion window; parseUsage checks the result. */
+  private onCompanionUsageResult(body: unknown): Reply {
+    const value = body as { pid?: unknown; requestId?: unknown; ok?: unknown; result?: unknown; error?: unknown };
+    if (
+      typeof value.pid !== "number" ||
+      !Number.isInteger(value.pid) ||
+      typeof value.requestId !== "string" ||
+      !/^usage-[0-9a-f-]{36}$/.test(value.requestId) ||
+      typeof value.ok !== "boolean"
+    ) {
+      return { status: 400, body: "expected pid, requestId and ok" };
+    }
+    const settled = this.companions.settleUsage(value.pid, value.requestId, {
+      ok: value.ok,
+      ...(value.result !== undefined ? { result: value.result } : {}),
+      ...(typeof value.error === "string" ? { error: value.error.slice(0, 500) } : {}),
+    });
+    return settled ? { status: 204 } : { status: 404, body: "unknown usage request" };
   }
 
   /**
@@ -1117,6 +1175,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       gated: [...this.gatedCached],
       usage: this.usage.state.snapshot?.credits?.percent,
       usageAt: this.usage.state.fetchedAt === undefined ? undefined : new Date(this.usage.state.fetchedAt).toISOString(),
+      usageSource: this.usageSource, // "deck", "kiro" (a Kiro window) or "kiro-cli"
       usageConnected: this.usageClient?.connected ?? false, // kiro-cli kept running between refreshes
       deckSessions: this.deck.size,
       deckConnected: this.deck.connected,
@@ -1148,6 +1207,23 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       firstSeen: iso(s.firstSeen),
       lastEvent: iso(s.lastEvent),
     }));
+  }
+}
+
+/**
+ * Renames `from` over `to`. On Windows the target cannot be replaced while another process has
+ * it open (kd-hook reading the gated file for a moment): try again shortly.
+ */
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= 20 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw err;
+      await new Promise((r) => setTimeout(r, 25));
+    }
   }
 }
 

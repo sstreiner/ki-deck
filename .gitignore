@@ -5,6 +5,8 @@ node_modules/
 *.sdPlugin/bin/
 *.sdPlugin/imgs/
 *.sdPlugin/profiles/
+# kd-hook builds: `npm run kd-hook` (this machine), `npm run package` (all of them)
+hooks/bin/
 
 # Written by Stream Deck at runtime
 *.sdPlugin/logs/

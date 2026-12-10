@@ -5,7 +5,7 @@
 // elsewhere), in which case the companion leaves the dialog to Kiro and answers nothing.
 
 import { request } from "node:http";
-import type { CompanionCommand, CompanionConfigResult, CompanionInfo, ConfigId } from "../bridge/companions";
+import type { CompanionCommand, CompanionConfigResult, CompanionInfo, CompanionUsageResult, ConfigId } from "../bridge/companions";
 import type { PermissionAsk } from "./ask";
 
 export type { CompanionCommand };
@@ -94,6 +94,11 @@ export class BridgeLink {
     return this.post("/v1/companion/config-result", { pid, requestId, ...result });
   }
 
+  /** Returns the account's usage (Kiro's getUsage result) to the bridge that asked for it. */
+  usageResult(pid: number, requestId: string, result: CompanionUsageResult): Promise<boolean> {
+    return this.post("/v1/companion/usage-result", { pid, requestId, ...result });
+  }
+
   /**
    * Holds a stream open to the bridge, which writes a command per line for this window: show a
    * chat, show a terminal, or set one live session option. `onOpen` runs when the bridge accepted
@@ -155,6 +160,9 @@ function jsonHeaders(body: string): Record<string, string | number> {
   return { "content-type": "application/json", "content-length": Buffer.byteLength(body) };
 }
 
+/** A terminal device name: "ttys002" (macOS), "pts/3" (Linux). */
+export const TTY = /^(ttys?\d{1,4}|pts\/\d{1,4})$/;
+
 /** One line of the command stream. Unknown or malformed commands are skipped. */
 export function parseCommand(line: string): CompanionCommand | undefined {
   try {
@@ -165,9 +173,14 @@ export function parseCommand(line: string): CompanionCommand | undefined {
       configId?: unknown;
       value?: unknown;
       tty?: unknown;
+      pids?: unknown;
     };
     if (value.kind === "focus" && bounded(value.sessionId, 160)) return { kind: "focus", sessionId: value.sessionId };
-    if (value.kind === "terminal" && typeof value.tty === "string" && /^ttys?\d{1,4}$/.test(value.tty)) return { kind: "terminal", tty: value.tty };
+    if (value.kind === "terminal") {
+      const tty = typeof value.tty === "string" && TTY.test(value.tty) ? value.tty : "";
+      const pids = Array.isArray(value.pids) ? value.pids.filter((p): p is number => Number.isInteger(p) && p > 1).slice(0, 8) : [];
+      if (tty || pids.length) return { kind: "terminal", tty, ...(pids.length ? { pids } : {}) };
+    }
     if (
       value.kind === "set_config" &&
       bounded(value.requestId, 80) &&
@@ -177,6 +190,7 @@ export function parseCommand(line: string): CompanionCommand | undefined {
     ) {
       return { kind: "set_config", requestId: value.requestId, sessionId: value.sessionId, configId: value.configId, value: value.value };
     }
+    if (value.kind === "usage" && bounded(value.requestId, 80)) return { kind: "usage", requestId: value.requestId };
   } catch {
     // a partial or foreign line
   }

@@ -7,12 +7,13 @@ import { LockdownKey } from "./actions/lockdown";
 import { RequestKey } from "./actions/request";
 import { SessionTile } from "./actions/session-tile";
 import { UsageKey } from "./actions/usage";
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bridge } from "./bridge";
 import { Setup } from "./bridge/setup";
-import { toolEnv } from "./bridge/system";
+import { findExecutables, toolEnv } from "./bridge/system";
 import { installedCount, profileFor, switchWhenInstalled } from "./profiles";
 
 /** The plugin's version; `make version` (scripts/version.mjs) sets it with package.json. */
@@ -35,6 +36,7 @@ const setup = new Setup({
   home: homedir(),
   log: logger,
   env: toolEnv(),
+  bins: findExecutables(),
 });
 
 streamDeck.actions.registerAction(new SessionTile(bridge));
@@ -60,7 +62,11 @@ streamDeck.system.onApplicationDidTerminate((ev) => bridge.applicationTerminated
 const PROFILE_REQUEST_MS = 120_000;
 let profileRequestUntil = 0;
 const switchedDevices = new Set<string>();
-const PROFILES_DIR = join(homedir(), "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3");
+/** Where Stream Deck keeps the profiles it installed. */
+const PROFILES_DIR =
+  process.platform === "win32"
+    ? join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Elgato", "StreamDeck", "ProfilesV3")
+    : join(homedir(), "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3");
 const PLUGIN_UUID = "net.streiner.ki-deck";
 
 function switchToKiroProfile(device: { id: string; name: string; type: number; size: { columns: number; rows: number } }): boolean {
@@ -107,9 +113,14 @@ streamDeck.devices.onDeviceDidConnect((ev) => {
   if (Date.now() < profileRequestUntil) switchToKiroProfile(ev.device);
 });
 
-bridge.start().catch((err: unknown) => {
-  streamDeck.logger.error(`bridge did not start: ${err instanceof Error ? err.message : String(err)}`);
-});
+bridge
+  .start()
+  // The ki-deck command runs on a Node; without one on the PATH it takes this one, Stream
+  // Deck's own, whose folder changes when Stream Deck updates it (bin/ki-deck.cmd).
+  .then(() => writeFile(join(bridge.paths.base, "run", "node-path"), process.execPath).catch(() => undefined))
+  .catch((err: unknown) => {
+    streamDeck.logger.error(`bridge did not start: ${err instanceof Error ? err.message : String(err)}`);
+  });
 
 // Kiro shows its own prompt for anything still waiting when Stream Deck stops the plugin.
 for (const signal of ["SIGTERM", "SIGINT"] as const) {

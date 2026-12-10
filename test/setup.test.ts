@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { powershellPath } from "../src/bridge/desktop";
 import { silentLogger } from "../src/bridge/logger";
 import { Setup, type LongRunner } from "../src/bridge/setup";
 import { PATH_HINT_PREFIX } from "../scripts/install/core.mjs";
@@ -30,7 +31,7 @@ function fixture(answer = "Set up", installerOutput = "installed\n") {
   const base = join(home, ".ki-deck");
   const setupDir = join(pluginDir, "setup");
   write(join(setupDir, "scripts", "install.mjs"), "// installer\n");
-  write(join(setupDir, "hooks", "kd-hook"), "kd-hook v2\n");
+  write(join(setupDir, "hooks", "bin", "darwin-arm64", "kd-hook"), "kd-hook v2\n");
   write(join(setupDir, "hooks", "ki-deck.json"), "{}\n");
   write(join(setupDir, "bin", "ki-deck"), "cli v2\n");
   write(join(setupDir, "extension", "ki-deck-companion-0.4.0.vsix"), "zip");
@@ -48,7 +49,8 @@ function fixture(answer = "Set up", installerOutput = "installed\n") {
     }
     return { ok: true, stdout: "", stderr: "" };
   };
-  const setup = new Setup({ pluginDir, base, home, log: silentLogger, env: {}, node: NODE, exec, now: () => new Date(2026, 10, 11, 9, 30) });
+  // The macOS desktop on any OS: its commands are recorded, not run.
+  const setup = new Setup({ pluginDir, base, home, log: silentLogger, env: {}, node: NODE, exec, now: () => new Date(2026, 10, 11, 9, 30), platform: "darwin", arch: "arm64" });
   return { setup, ran, pluginDir, home, base };
 }
 
@@ -184,5 +186,32 @@ describe("Setup", () => {
     await f.setup.offer();
     expect(f.ran[0]!.args[1]).not.toContain("default button");
     expect(f.ran[0]!.args[1]).toContain('cancel button 1');
+  });
+
+  it("asks with a Yes/No popup on Windows, No being the default, and notifies with a toast", async () => {
+    const f = fixture();
+    const ran: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+    const exec: LongRunner = async (cmd, args, _ms, env) => {
+      ran.push({ cmd, args, env });
+      if (env.KD_TEXT) return { ok: true, stdout: "yes\r\n", stderr: "" };
+      if (cmd === NODE) {
+        write(join(f.base, "bin", "kd-hook.exe"), "kd-hook v2\n");
+        write(join(f.home, ".kiro", "hooks", "ki-deck.json"), "{}\n");
+        write(join(f.base, "VERSION"), "0.9.0\n");
+        return { ok: true, stdout: "installed\n", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    };
+    const setup = new Setup({ pluginDir: f.pluginDir, base: f.base, home: f.home, log: silentLogger, env: {}, node: NODE, exec, platform: "win32", arch: "x64" });
+    expect(setup.need()).toBe("install");
+    await setup.offer();
+    expect(ran.map((r) => r.cmd)).toEqual([powershellPath(), NODE, powershellPath()]);
+    // Values reach PowerShell as environment variables of a fixed script, never as code.
+    expect(ran[0]!.env.KD_TEXT).toContain("Yes: Set up    No: Not now");
+    const popup = Buffer.from(ran[0]!.args.at(-1)!, "base64").toString("utf16le");
+    expect(popup).toContain("4 + 32 + 256"); // Yes/No, question icon, No is the default button
+    expect(popup).not.toContain("Set up");
+    expect(ran[2]!.env).toMatchObject({ KD_TITLE: "Kiro is set up for Stream Deck" });
+    expect(setup.need()).toBe("none");
   });
 });
