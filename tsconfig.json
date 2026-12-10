@@ -9,6 +9,6 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/install.mjs", "scripts/install/**/*.mjs", "scripts/build-kd-hook.mjs", "scripts/lib/**/*.mjs", "bin/ki-deck.mjs"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/install.mjs", "scripts/install/**/*.mjs", "scripts/build-kd-hook.mjs", "scripts/lib/**/*.mjs", "scripts/win/build.mjs", "bin/ki-deck.mjs"],
   "exclude": ["node_modules"]
 }

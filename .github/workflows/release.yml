@@ -1,5 +1,6 @@
 # Builds and publishes a ki-deck release on a GitHub-hosted Mac, with the same script as a release
-# built on your own Mac (.github/scripts/release.sh, `make publish`).
+# built on your own Mac (.github/scripts/release.sh, `make publish`). The Mac builds every file,
+# the Windows installer included.
 #
 #   Actions > Release > Run workflow   tag empty: builds the chosen branch, files only on the run;
 #                                      a tag such as v0.12.0: builds that tag and creates its
@@ -57,6 +58,10 @@ jobs:
           go-version-file: native/kd-hook/go.mod
           cache: false
 
+      # makensis compiles the Windows installer (make win) on this Mac.
+      - name: Install makensis
+        run: brew install makensis
+
       - name: Build and publish
         id: release
         env:
@@ -73,6 +78,7 @@ jobs:
           name: ki-deck-${{ steps.release.outputs.version }}
           path: |
             dist/ki-deck-${{ steps.release.outputs.version }}.pkg
+            dist/ki-deck-${{ steps.release.outputs.version }}-setup.exe
             dist/net.streiner.ki-deck.streamDeckPlugin
             dist/HANDBOOK.pdf
             dist/SHA256SUMS

@@ -7,7 +7,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, release, version } from "node:os";
 import { basename, dirname, join, resolve, sep, win32 } from "node:path";
@@ -45,7 +45,8 @@ const USAGE = `Usage: ki-deck <command>
   lockdown <on|off>             Block shell, writes and MCP in every Kiro session
   permissions [workspace]       Print the Kiro allow rules gate mode needs, and where they go
   profiles [--replace] [--yes]  Put the Kiro profile on every connected Stream Deck device;
-                                --replace first swaps out older Kiro profiles (with backups)
+                                --replace first swaps out older Kiro profiles (with backups);
+                                --replace --offline only does that, while Stream Deck is quit
   test                          Send a synthetic shell approval through the gate
   config                        Open config.json
   uninstall [--purge] [--yes]   Remove hooks and scripts (--purge also deletes config and data)
@@ -656,13 +657,19 @@ function stamp() {
  * to be quit while its files change. Deleting the old profiles instead makes Stream Deck count
  * fewer actions than it saved, call it data loss and offer to restore a backup.
  * Resolves false when the user declined, so nothing else should happen.
+ *
+ * With `offline`, Stream Deck is already quit (the Windows installer, scripts/win/installer.nsi,
+ * as the macOS package's postinstall): update the files only, without quitting, restarting or
+ * waiting for the plugin.
  * @param {boolean} yes
+ * @param {boolean} [offline]
  */
-async function replaceProfiles(yes) {
+async function replaceProfiles(yes, offline = false) {
   if (!kiroProfiles(SD_PROFILES).length) {
-    say("No Kiro profile is installed yet, so there is nothing to replace; installing instead.");
+    say(offline ? "No Kiro profile is installed yet; nothing to update." : "No Kiro profile is installed yet, so there is nothing to replace; installing instead.");
     return true;
   }
+  if (offline && streamDeckRunning()) die("Stream Deck is running; nothing changed. Quit it first, or leave out --offline.");
   const shipped = join(PLUGIN_DIR, "profiles");
   if (!existsSync(shipped)) die(`the plugin's profiles are missing (${shipped}): run the installer first`);
   const backup = join(BASE, "backups", `profiles-${stamp()}`);
@@ -677,7 +684,7 @@ async function replaceProfiles(yes) {
       return true;
     }
     say("Their keys change to the current layouts; keys you changed by hand in them are replaced too.");
-    say(`Backups go to ${backup}. Stream Deck quits and restarts; its keys go blank for a few seconds.`);
+    say(offline ? `Backups go to ${backup}.` : `Backups go to ${backup}. Stream Deck quits and restarts; its keys go blank for a few seconds.`);
     if (plan.some((e) => e.after < e.before)) {
       say("A layout has fewer actions than before, so Stream Deck may say it detected an error restoring");
       say("the last session and offer a backup: choose Cancel (Restore would undo this and more).");
@@ -685,6 +692,17 @@ async function replaceProfiles(yes) {
     if (!yes && !(await confirm("Continue?"))) {
       say("Nothing changed.");
       return false;
+    }
+    const undo = `Undo: quit Stream Deck, then put the folders from ${backup} back into ProfilesV3.`;
+
+    if (offline) {
+      try {
+        applyProfiles(plan, backup, work);
+      } catch (error) {
+        die(`updating a profile failed (${/** @type {Error} */ (error).message}); the untouched copies are in ${backup}`);
+      }
+      say(`Done. ${undo}`);
+      return true;
     }
 
     const before = (await health())?.pid;
@@ -703,7 +721,7 @@ async function replaceProfiles(yes) {
       if (!back) await sleep(1000);
     }
     if (!back) die("the plugin did not come back after the restart; run ki-deck profiles once Stream Deck is up.");
-    say(`Done. Undo: quit Stream Deck, then put the folders from ${backup} back into ProfilesV3.`);
+    say(`Done. ${undo}`);
     return true;
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -714,10 +732,17 @@ async function replaceProfiles(yes) {
 async function cmdProfiles(args) {
   let replace = false;
   let yes = false;
+  let offline = false;
   for (const a of args) {
     if (a === "--replace") replace = true;
     else if (a === "--yes" || a === "-y") yes = true;
-    else die("usage: ki-deck profiles [--replace] [--yes]");
+    else if (a === "--offline") offline = true; // Stream Deck is quit: only update the files (the installers)
+    else die("usage: ki-deck profiles [--replace [--offline]] [--yes]");
+  }
+  if (offline) {
+    if (!replace) die("--offline only works with --replace");
+    await replaceProfiles(yes, true);
+    return 0;
   }
   if (replace && !(await replaceProfiles(yes))) return 0;
   await requireBridge();
@@ -786,6 +811,49 @@ function removeFromUserPath() {
   say(`  took ${join(BASE, "bin")} off your user PATH`);
 }
 
+/** The Windows installer's entry in Settings > Apps (scripts/win/installer.nsi knows the key too). */
+const INSTALLER_KEY = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${PLUGIN_UUID}`;
+const INSTALLER_EXE = "Uninstall ki-deck.exe";
+
+/** Windows: where the Windows installer put the plugin and its uninstaller, if it ran. */
+function installerEntry() {
+  if (!WIN) return undefined;
+  const out = quiet(join(SYSTEM, "System32", "reg.exe"), ["query", INSTALLER_KEY]);
+  if (!out) return undefined;
+  const value = (/** @type {string} */ name) => new RegExp(`^\\s+${name}\\s+REG_\\w+\\s+(.*)$`, "im").exec(out)?.[1]?.trim() ?? "";
+  return { location: value("InstallLocation"), uninstaller: value("UninstallString").replace(/^"|"$/g, "") };
+}
+
+/**
+ * Removes the plugin folder the Windows installer put into Stream Deck. Stream Deck must not run
+ * it meanwhile: quit it (as the installer does) and start it again afterwards if it was running.
+ */
+async function removeInstalledPlugin() {
+  const wasRunning = streamDeckRunning();
+  if (wasRunning && !(await quitStreamDeck())) {
+    say(`Stream Deck did not quit, so the plugin stays in ${PLUGIN_DIR}; remove it in Stream Deck, Preferences, Plugins.`);
+    return;
+  }
+  remove(PLUGIN_DIR);
+  if (!existsSync(PLUGIN_DIR)) say("Removed the Stream Deck plugin. Kiro keys on your profiles stay until you delete them.");
+  if (wasRunning) startStreamDeck();
+}
+
+/** Windows: forgets the installer's entry and removes its uninstaller (also when this runs from it). @param {{ uninstaller: string }} entry */
+function removeInstallerEntry(entry) {
+  quiet(join(SYSTEM, "System32", "reg.exe"), ["delete", INSTALLER_KEY, "/f"]);
+  // The uninstaller runs from a copy in %TEMP%, so its own file can go. Only that file, by name.
+  if (basename(entry.uninstaller).toLowerCase() === INSTALLER_EXE.toLowerCase()) {
+    remove(entry.uninstaller);
+    try {
+      rmdirSync(dirname(entry.uninstaller)); // only when it is empty now
+    } catch {
+      // something else lives there
+    }
+  }
+  say("Removed the Windows installer's entry in Settings > Apps.");
+}
+
 /** @param {string[]} args */
 async function cmdUninstall(args) {
   const purge = args.includes("--purge");
@@ -794,16 +862,22 @@ async function cmdUninstall(args) {
   if (!/[\\/]\.?ki-deck$/.test(BASE)) die(`refusing to remove unexpected path: ${BASE}`);
   let linked = false;
   try {
-    linked = lstatSync(PLUGIN_DIR).isSymbolicLink();
+    linked = lstatSync(PLUGIN_DIR).isSymbolicLink(); // a junction on Windows counts too
   } catch {
     // not there
   }
+  // A plugin folder the Windows installer put there: its entry names it, so it is ours to remove.
+  // One from a double-clicked .streamDeckPlugin belongs to Stream Deck.
+  const entry = installerEntry();
+  const fromInstaller = !!entry && !linked && existsSync(PLUGIN_DIR) && win32.resolve(entry.location).toLowerCase() === win32.resolve(PLUGIN_DIR).toLowerCase();
   const companion = existsSync(KIRO_EXTENSIONS) && readdirSync(KIRO_EXTENSIONS).some((d) => d.startsWith(`${COMPANION_ID}-`));
   say("This removes:");
   say(`  ${HOOK_FILE}`);
   say(`  ${join(BASE, "bin")}, ${join(BASE, "run")}, gate and lockdown state`);
   if (purge) say(`  ${BASE} (config, event ledger, backups)`);
   if (linked) say("  the linked Stream Deck plugin");
+  if (fromInstaller) say("  the Stream Deck plugin from the Windows installer (Stream Deck quits and starts again)");
+  if (entry) say("  the Windows installer's entry in Settings > Apps, and its uninstaller");
   if (companion) say("  the Kiro companion extension");
   if (!yes && !(await confirm("Continue?"))) {
     say("Nothing changed.");
@@ -813,6 +887,8 @@ async function cmdUninstall(args) {
   if (linked) {
     unlinkSync(PLUGIN_DIR);
     say("Plugin unlinked. Quit and reopen Stream Deck to unload it.");
+  } else if (fromInstaller) {
+    await removeInstalledPlugin();
   } else if (existsSync(PLUGIN_DIR)) {
     // Keep the plugin from offering the setup again at every start (src/bridge/setup.ts).
     const packaged = join(PLUGIN_DIR, "setup", "PACKAGED");
@@ -824,6 +900,7 @@ async function cmdUninstall(args) {
     else say(`Remove the companion extension in Kiro's Extensions view (${COMPANION_ID}).`);
   }
   if (WIN) removeFromUserPath();
+  if (entry) removeInstallerEntry(entry);
   if (purge) remove(BASE);
   else {
     for (const p of ["bin", "run", "gated", "lockdown", "VERSION"]) remove(join(BASE, p));
