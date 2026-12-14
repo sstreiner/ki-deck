@@ -352,7 +352,7 @@ Three modes, chosen per capability (`shell`, `write`, `mcp`):
 | Mode | How it works | Precision | Setup |
 |---|---|---|---|
 | Mirror (default) | Kiro shows its own prompt. The deck shows "may need you" and focuses the window | Heuristic | None |
-| Gate | A `PreToolUse` hook blocks until you press Allow or Deny on the deck | Exact | Kiro allow rules for the gated scope, so Kiro does not prompt a second time |
+| Gate | A `PreToolUse` hook blocks until you press Allow or Deny on the deck. Allow approves the call, so Kiro does not ask a second time | Exact | None (Kiro's deny rules still apply) |
 | ACP | Deck sessions; `session/request_permission` maps directly to keys | Exact, including "Always allow" and "Always deny" when Kiro offers them | ACP host |
 
 IDE native prompts (**M3, Built**): Kiro's own approval dialog (shown when no gate fronts the call) is reached through the companion extension (7.4), not through keystrokes. The extension observes the window's agent hub, receives each `session/request_permission` in full, and hands it to the bridge, which merges it into the same approval queue the gate uses. Allow, Deny (with reason) and Decide in Kiro then act on it, and the companion answers that exact call with `_kiro/permission/respond`. This is precise (one named call, not "accept everything pending"), native (closes Kiro's dialog), and could offer "Always allow" and "Always deny" too (not wired to a key yet). The earlier idea of running `kiroAgent.execution.runOrAcceptAll` / `rejectAll` was dropped: those take no arguments and act on everything pending in the last active chat, so they could approve more than the key shows.
@@ -362,76 +362,66 @@ Gate flow:
 ```mermaid
 sequenceDiagram
   participant K as Kiro harness
-  participant H as kd-hook gate
+  participant H as kd-hook pretool
   participant B as Bridge
   participant D as Stream Deck or Mobile
   K->>H: PreToolUse JSON on stdin
-  H->>B: POST /v1/hook (held open)
+  H->>B: POST /v1/hook, mode pretool, category (held open)
   B->>D: Tile red, Inbox +1, Allow and Deny show the target
   D->>B: Allow (request id)
   B-->>H: 200, empty body
-  H-->>K: exit 0, tool runs
+  H-->>K: permissionDecision "allow": the tool runs, Kiro does not ask again
   Note over B,H: Deny: 403 + reason, exit 2, reason goes to the agent
-  Note over B,H: Bridge down or 590 s timeout: "ask", Kiro shows an extra Allow/Deny prompt
-  Note over K: After the hook allows: Kiro's own permission rules run (may prompt again)
+  Note over B,H: Bridge down or 590 s timeout: "ask", Kiro shows its own Allow/Deny prompt
+  Note over K: Kiro's deny rules still win over the deck's Allow
 ```
 
-Order inside the harness (confirmed in the code): `PreToolUse` hooks run first. If any hook exits 2 the tool is blocked; if one returns `ask`, Kiro shows a separate Allow/Deny prompt. Only then does the tool evaluate Kiro's permission rules, which may show the normal approval prompt.
+Order inside the harness (confirmed in the code): `PreToolUse` hooks run first. If any hook exits 2 the tool is blocked; if one returns `ask`, Kiro shows a separate Allow/Deny prompt. Only then does the tool evaluate Kiro's permission rules. A hook's `allow` answers that check (read in Kiro IDE 1.7.2: the tool call carries `allowed`, and Kiro's permission hook then accepts), so Kiro shows no prompt of its own; its deny rules are evaluated first and still win. Before the combined hook (0.14.0 and earlier), Allow only let Kiro's own rules continue, which could ask a second time.
 
 **Built** (`src/bridge/approvals.ts`, `src/actions/{decision,lockdown,gate,request}.ts`): Gate mode with Allow, Deny, deny-with-reason and Decide in Kiro keys, Lockdown, gate switches on keys, the UNGATED alert, the request banner, timeouts, cancellation and the audit trail. **Built (M3):** the same keys also answer Kiro's own IDE prompts through the companion extension (7.4), with no gate.
 
-Which tools each gate covers is Kiro's choice, not ours: the hook matchers `shell`, `write` and `@mcp` match a tool's tags. Read from the tool definitions in Kiro IDE 1.4.121 and kiro-cli 3.0.0, then checked live in the IDE by tracing which gate hooks ran:
+Which tools each gate covers comes from kd-hook's tool list (`hooks/kd-hook/agents.go`), the same way for Kiro, Claude Code and Copilot. Hook events name the tool but carry none of Kiro's tags, so the list is built from the tool definitions and tags in Kiro's code (Kiro IDE 1.7.2) and from the tools in the ledger:
 
-| Gate | Tools it covers | Not covered (Kiro decides by its own rules) |
-|---|---|---|
-| `shell` | `execute_bash`, `execute_pwsh`, `control_bash_process` (and the pwsh variant), `get_process_output`; since Kiro IDE 1.6.8 also `list_processes` | |
-| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`; in the IDE also `edit_code` (Kiro IDE 1.6.8), `create_artifact`, `create_task`, `add_memory`, `update_memory`, `delete_memory`, the browser tools, `code`; and `memory` through a hook of its own (below) | `smart_relocate`, `semantic_rename` (they still pass Kiro's `fs_write` permission check) |
-| `@mcp` | Every MCP tool, named `mcp_<server>_<tool>` in hook events | |
+| Gate | Kiro tools it covers |
+|---|---|
+| `shell` | `execute_bash`, `execute_pwsh`, `control_bash_process` (and the pwsh variant), `get_process_output`, `list_processes` |
+| `write` | `fs_write`, `fs_append`, `str_replace`, `delete_file`, `edit_code`, `code`, `create_artifact`, `create_task`, `add_memory`, `update_memory`, `delete_memory`, `memory` (below), the browser tools, and `smart_relocate` and `semantic_rename`, which write files without Kiro's write tag (the tag-matched gate hooks before the combined hook let them run) |
+| `mcp` | Every MCP tool, named `mcp_<server>_<tool>` in hook events, and `tool_call`, which calls a deferred MCP tool |
+| always pass | Tools known to be harmless: reading and searching (`read_file`, `grep_search`, `file_search`, `list_directory`, …), web fetch and search, sub-agents, spec bookkeeping, Kiro's own session and progress reports |
+| held while any gate or Lockdown is on | A tool the list does not know, for example one a newer Kiro added. It waits on the deck with the category "unknown" until the list is updated; turning the last gate off lets it go |
 
-`src/bridge/tools.ts` holds this table for the UNGATED alert and the display category.
+`src/bridge/tools.ts` keeps the gated Kiro tools as `GATE_COVERED`, for the display category and the UNGATED alert of older hook files; `test/pretool.test.ts` checks that both lists agree.
 
-Kiro's `memory` tool (Kiro IDE 1.6.42 and kiro-cli 3.8.2, read from the code) saves memories that later sessions read, also on its own after a turn (memory reflection, section 4). It is tagged only builtin and context, so the `write` matcher misses it. A gate hook of its own runs the write gate for it, with the matcher `^memory$`: the anchors keep it off `add_memory` and its siblings, which the `write` matcher already covers. Its `list` and `get` calls pass to Kiro's own rules; `add`, `update`, `delete` and anything unknown wait for the deck while write is gated, and Lockdown blocks every `memory` call. With write gated and memory reflection on, expect one approval after a turn that Kiro wants to remember something from. Not checked live: memory is off for the account on this Mac.
+Kiro's `memory` tool (Kiro IDE 1.6.42 and kiro-cli 3.8.2, read from the code) saves memories that later sessions read, also on its own after a turn (memory reflection, section 4). It is tagged only builtin and context; kd-hook's list counts it as write by name. Its `list` and `get` calls pass to Kiro's own rules; `add`, `update`, `delete` and anything unknown wait for the deck while write is gated, and Lockdown blocks every `memory` call. With write gated and memory reflection on, expect one approval after a turn that Kiro wants to remember something from. Not checked live: memory is off for the account on this Mac.
 
-Gate switches: a Gate key (setting `category`: `shell`, `write` or `mcp`) turns that gate on or off with each press. It writes the same `gated` file as `ki-deck gate` (atomically, mode `600`), and the keys follow the CLI within a second. Turning a gate off hands the calls of that category still waiting on the deck to Kiro's own prompt (decided by `gate-off`), so nothing is left hanging. The bundled profiles put the three switches in the Agent folder.
+Gate switches: a Gate key (setting `category`: `shell`, `write` or `mcp`) turns that gate on or off with each press. It writes the same `gated` file as `ki-deck gate` (atomically, mode `600`), and the keys follow the CLI within a second. Turning a gate off hands the calls of that category still waiting on the deck to Kiro's own prompt (decided by `gate-off`), so nothing is left hanging; turning the last one off does the same for calls of unknown tools. The bundled profiles put the three switches in the Agent folder.
 
 Request banner: Request keys show the oldest waiting call, the one Allow and Deny act on, in full: every line of the command (joined with ⏎), the whole path, or an MCP tool with its input, redacted. The first key is the header (category, workspace, waiting time, "1/3"). The others show the text in columns, read key by key, in a monospaced font; long words are split, not cut. A single Request key shows a short version of both. Request keys without settings fill in key order on their device, so dragging two to four of them into a row makes a banner. Profiles set `part` and `parts` (XL: four keys between Inbox and Allow). A press brings the session's window forward. Presentation mode shows only the category.
 
 Gate rules:
 
-- Gated categories come from Kiro's own matchers (`shell`, `write`, `@mcp`), not from parsing tool names ourselves. The one exception is `memory`, matched by name because Kiro gives it no write tag.
+- Gated categories come from kd-hook's tool list (above). A tool it does not know is held while any gate or Lockdown is on, so a new tool cannot slip past them.
 - Every waiting call turns its Session key red ("Needs you", with the command and waiting time) and puts it first in the Inbox.
 - Allow, Deny and Decide in Kiro act on the oldest waiting call and show exactly what that is: category, redacted summary, workspace, and "1/3" when more are waiting. A press acts at once (on key-down, no hold, no confirmation) on the call the key showed, and shows a check mark. A key with nothing waiting flashes.
 - Deny variants: plain deny ("The user denied this on Stream Deck. Do not retry the same call; ask the user or try another approach."); deny with a preset reason from `denyReasons`, which the agent sees ("The user denied this on Stream Deck: Find the root cause first"); or Decide in Kiro, which hands the call to Kiro's own Allow/Deny prompt and focuses the window.
 - Timeout: after `gate.timeoutSeconds` (default 590, at most 585 in practice so the answer arrives before `kd-hook` gives up at 590 s and Kiro at 600 s) the call goes to Kiro's prompt, or is denied with `gate.onTimeout: "deny"`.
 - Cancellation: when Kiro stops waiting (the turn is cancelled, or Kiro kills the hook), the call leaves the queue at once.
-- Failure: for a gated category, an unreachable bridge, a restarting plugin or a closing Stream Deck hands the call to Kiro's prompt. For a category that is not gated, `kd-hook` exits 0 without contacting the bridge, so Kiro behaves exactly as it would without the deck.
+- Failure: for a gated category, an unreachable bridge, a restarting plugin or a closing Stream Deck hands the call to Kiro's prompt. For a category that is not gated, `kd-hook` reports the call (waiting at most 1 s) and decides nothing, so Kiro behaves exactly as it would without the deck.
 - Audit trail: every outcome is a `Decision` line in the event ledger, with the decision, who made it (`mobile`, `device-<type>`, `timeout`, `cancelled`, `lockdown`, `gate-off`, `shutdown`) and how long the call waited. Every ungated call is an `Ungated` line.
 - What Kiro does with a misbehaving hook: a hook that crashes, exits with anything other than 0 or 2, or hits its timeout (Kiro sends SIGTERM, then SIGKILL after 2 s, and records exit -1) does not block. The tool continues to Kiro's own rules. That is why `kd-hook` answers before its 600 s timeout and only ever exits 0 or 2.
 - Known Kiro bug [#12186](https://github.com/kirodotdev/Kiro/issues/12186) (open) reports that on the IDE's ACP session path, `ask` rules and hook `ask` decisions run without a prompt. It did not reproduce on this Mac (Kiro IDE 1.4.121, section 13, question 4): a gated call waited 38.7 s for its prompt where an ungated one started after 0.17 s. Re-test after Kiro updates, because the `ask` fallback relies on that prompt.
-- Gate hooks are always installed. The gated categories live in `~/.ki-deck/gated` and lockdown is a marker file, so `kd-hook` decides both without the bridge. That is what lets Lockdown (5.6) work even while Stream Deck is closed.
+- The combined hook is always installed. The gated categories live in `~/.ki-deck/gated` and lockdown is a marker file, so `kd-hook` decides both without the bridge. That is what lets Lockdown (5.6) work even while Stream Deck is closed.
 
-Avoiding double prompts, and the risk that comes with it:
+No second prompt, and no allow rules needed:
 
-Kiro's own rules still apply in Gate mode. Where a rule says `ask` (the default for most shell commands), you would approve twice. To make the deck the single approval point for a scope, you add allow rules for that scope yourself, through Kiro's "Always allow → This workspace" choice or by editing the workspace `permissions.yaml`:
+Allow on the deck approves the call, so Kiro does not ask again, and the deck is the single approval point for every gated category without any change to Kiro's rules. Deny rules in Kiro still win over the deck (keep them for destructive commands, such as `sudo *`, `rm -rf *` or `git push --force*`).
 
-```yaml
-# ~/.kiro/workspace-roots/<hash>/permissions.yaml
-# Shell commands are approved on the Stream Deck instead of in Kiro.
-rules:
-  - capability: shell
-    effect: allow
-    match: ["*"]
-  - capability: shell
-    effect: deny          # deny always wins, even over the deck
-    match: ["sudo *", "rm -rf *", "git push --force*"]
-```
+Up to 0.14.0, Allow only let Kiro's own rules continue, and the README suggested allow rules for gated scopes (`ki-deck permissions` prints them) to avoid approving twice. Those rules are no longer needed, and removing them is safer: without them, a chat whose hooks are not loaded shows Kiro's own prompt instead of running the command unasked.
 
-The risk: if the gate hook is not loaded, those commands run with no prompt at all. Mitigations:
+Safeguards:
 
-- Keep deny rules for destructive commands. Deny wins over every allow.
-- **Built:** the UNGATED alert. When a call starts, the bridge notes whether its gate was on (or lockdown was on) for a tool that gate covers (table above). If that call then finishes (`PostToolUse`) with no gate request in between, Kiro ran it without asking the deck. Denied calls never send `PostToolUse`, so blocked calls do not count. Usual causes: the session loaded an old or edited hook file, a workspace in which hooks do not run, or a Kiro update that changed tool tags. The session's key turns purple ("⚠ Ungated", the call and "2× 3m ago") and goes to the front of the Inbox ("⚠ ungated"), right after waiting approvals. You get one macOS notification per session, the ledger gets an `Ungated` line and the plugin log a warning. It stays until you focus the session or hold its key; a new prompt does not clear it.
+- **Built:** the UNGATED alert, for chats that still run an older hook file with separate gate hooks. When a call starts, the bridge notes whether its gate was on (or lockdown was on) for a tool that gate covers. If that call then finishes (`PostToolUse`) with no gate request in between, Kiro ran it without asking the deck. Denied calls never send `PostToolUse`, so blocked calls do not count. The session's key turns purple ("⚠ Ungated", the call and "2× 3m ago") and goes to the front of the Inbox ("⚠ ungated"), right after waiting approvals. You get one macOS notification per session, the ledger gets an `Ungated` line and the plugin log a warning. It stays until you focus the session or hold its key; a new prompt does not clear it. The combined hook reports and gates in one step, so it cannot skip its own gate.
 - Kiro always asks before the agent writes to `~/.kiro/hooks` or `.kiro/hooks`, so the agent cannot quietly remove the gate.
-- Prefer workspace scope over user scope.
 
 Where gates and lockdown do not apply: Kiro does not run hooks in untrusted workspaces or in IDE windows with no folder open ([#11788](https://github.com/kirodotdev/Kiro/issues/11788)). In an untrusted workspace Kiro asks before every shell command and MCP call anyway, but writes to ordinary files follow your rules. Since Kiro IDE 1.6.8 a window also keeps its hooks off when its folder was trusted after the window opened (the trust dialog on a first open), until the window reloads; companion 0.7.0 offers that reload. A chat the bridge sees only through Kiro's own prompts is logged once, and `ki-deck doctor` names its folder (`noHooks` in `/v1/health`).
 
@@ -463,7 +453,7 @@ Deck-owned sessions use the same tiles and retain the existing behavior. Model k
 | Send a canned prompt ("Continue", "Run the tests", "Summarize your changes") | `kiroAgent.sessions.sendPrompt(sessionId, text)` via the extension when the session is idle; queued for the `Stop` hook while it is working | **Spike:** `write text` or `send-keys` when idle; `Stop` hook while working | **Built:** Prompt key, `session/prompt` |
 | Autopilot or Supervised | **Built:** selected IDE chat through companion 0.5.0, config option `autopilot` (`on`/`off`) | n/a (`/permissions` is interactive) | **Built:** config option `autopilot` (`on`/`off`), any time |
 | New session | `kiroAgent.newSession` | New terminal tab running `kiro-cli chat` | **Built:** `ki-deck deck start`, `session/new` |
-| Lockdown: block all shell, writes and MCP | Gate hooks deny while it is on | Same | **Built:** stops every running turn, denies every permission request, refuses new prompts |
+| Lockdown: block all shell, writes and MCP | `kd-hook` denies every call that is not known to be harmless while it is on, without the bridge | Same | **Built:** stops every running turn, denies every permission request, refuses new prompts |
 
 Lockdown is the panic button: one key (or `ki-deck lockdown on`), every session. **Built:** each press toggles it; locking also denies every call already waiting on the deck. The key follows the CLI within a second. Because the gate hooks are always installed and a hook denial blocks the tool regardless of permission rules, it works in Mirror mode too. It is a file, so it stays on if Stream Deck crashes or quits, until you lift it.
 
@@ -617,11 +607,10 @@ Installed as `~/.kiro/hooks/ki-deck.json`. It registers:
 
 | Trigger | Matcher | Call | Timeout |
 |---|---|---|---|
-| `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, `PostCompact`, `PreTaskExec`, `PostTaskExec` | none | `kd-hook observe` | 3 s |
-| `PreToolUse` | `shell` | `kd-hook gate shell` | 600 s |
-| `PreToolUse` | `write` | `kd-hook gate write` | 600 s |
-| `PreToolUse` | `@mcp` | `kd-hook gate mcp` | 600 s |
-| `PreToolUse` | `^memory$` | `kd-hook gate write` | 600 s |
+| `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `PreCompact`, `PostCompact`, `PreTaskExec`, `PostTaskExec` | none | `kd-hook observe` | 3 s |
+| `PreToolUse` | none | `kd-hook pretool --agent kiro` (reports every call, holds it when gated) | 600 s |
+
+Up to 0.14.0 the file had a `PreToolUse` observer and four gate hooks matched by Kiro's tool tags (`shell`, `write`, `@mcp`, `^memory$`): up to three hook runs, and three "Run Command Hook" cards in the chat, for one shell call. The combined hook makes that one run and one card. `kd-hook` keeps the old `observe` and `gate <category>` modes, so a chat that loaded the old file keeps working until it reloads it (Kiro IDE reloads changed hook files into open chats since 1.6.8).
 
 Notes:
 
@@ -755,9 +744,9 @@ The manifest is [`net.streiner.ki-deck.sdPlugin/manifest.json`](net.streiner.ki-
 
 - No network listener. The bridge uses a Unix socket in `~/.ki-deck/run/` (directory `0700`, socket `0600`), so only your user account can reach it. At startup it removes a stale socket file only if nothing answers on it. On Windows it is a named pipe, whose name another user could take while no bridge runs; the clients send nothing to a pipe that does not prove it is your bridge (section 2, Transport). One residual risk: Node opens pipes at the default impersonation level, so a pipe server with the right to impersonate (SeImpersonatePrivilege, which services and administrators have) could act as you once the companion or the command line has sent its proof request. kd-hook opens the pipe for identification only.
 - Hook events reach the bridge with the full tool input (a file write carries the whole file; requests over 8 MB are rejected). The bridge keeps only the tool name, category, a redacted one-line summary and a hash, in memory. `GET /v1/sessions` leaves even the summary out.
-- Fail closed toward Kiro: for a gated category, every error, timeout or restart returns `ask`. Categories that are not gated pass straight to Kiro's own rules. Nothing ever returns a blanket allow.
+- Fail closed toward Kiro: for a gated category, every error, timeout or restart returns `ask`. Categories that are not gated pass straight to Kiro's own rules. `allow` comes only from a press on the deck, for that one call; nothing ever returns a blanket allow.
 - Only the installer (`scripts/install.sh`, which runs `scripts/install.mjs`) writes outside `~/.ki-deck`, and only `~/.kiro/hooks/ki-deck.json`, the companion through `kiro --install-extension`, and a `ki-deck` symlink in one folder on your `PATH` (10.1), after showing the plan and asking (replaced files are backed up). A packaged plugin runs the same installer only after a click on "Set up" or "Update" in its dialog (10.7). The plugin never edits `permissions.yaml`, Kiro settings or hook files, and `ki-deck permissions` prints rules without writing them.
-- Gate mode with allow rules moves trust to the hook. Keep deny rules for destructive commands and watch for the UNGATED alert (5.4).
+- Gate mode makes the deck the approval point for gated categories: Allow approves without Kiro asking again. Keep deny rules for destructive commands; they win over the deck (5.4).
 - The companion extension runs only two commands from the bridge (`focus`: Kiro's `viewSession`; `terminal`: show the terminal on a `ttysNNN`), ignores anything else, and reads context use with Kiro's read-only `/context show` request over a short-lived connection.
 - AppleScript and shell calls receive values as arguments (`execFile`, `on run argv`), never through string interpolation.
 - Tool inputs can contain secrets. Keys show truncated, redacted summaries (common token patterns masked), presentation mode hides all text, and the ledger stores hashes unless `ledger.storeRaw` is set.
@@ -779,7 +768,7 @@ Everything that can be scripted is: one command installs and checks the Kiro sid
 | Build, link and start the plugin | Yes, `install.sh` | Confirm a Stream Deck restart when it asks |
 | Build and install the companion extension | Yes, `install.sh` (needs Kiro IDE) | Reload open Kiro windows afterwards |
 | Gates and lockdown | Yes, `ki-deck gate` and `lockdown` | Choose what to gate |
-| Kiro allow rules for gate mode | Printed and located, `ki-deck permissions` | Paste them; deliberately never automatic |
+| Kiro allow rules for gate mode | Printed and located, `ki-deck permissions` | No longer needed since the combined hook (Allow approves); kept for older installs. Never automatic |
 | Keys, profiles, Mobile pairing | No (Stream Deck app only) | Drag actions or accept the bundled profile; pair the phone |
 | Automation and Accessibility permissions | No (macOS only) | Click Allow when asked |
 

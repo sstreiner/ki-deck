@@ -187,14 +187,14 @@ Rows 1 to 5 are tier 2 in `ENHANCEMENTS.md` section 2: they can fail without har
 
 Most failures above are visible: a key goes dim, a session is missing. These are silent, and they weaken what the user relies on for safety. Check them after every Kiro update, even when everything looks fine.
 
-1. **A new tool that no gate hook matches.** The gate hooks use Kiro's tool tags (`shell`, `write`, `@mcp`) and one name (`^memory$`). A new tool without those tags is not gated and not stopped by Lockdown. The UNGATED alert only fires for tools ki-deck expects to be gated (`GATE_COVERED` in `src/bridge/tools.ts`), so a tool it has never heard of raises nothing. Section 6.2 has the check.
-2. **Hook order.** Kiro runs the hooks of one trigger in file order and waits for each. ki-deck relies on the observe hook arriving before the gate hook (`expectGate`, `markGated`, `flagUngated` in `src/bridge/sessions.ts`). If Kiro starts running hooks in parallel or in another order, UNGATED alerts appear for calls that were gated, or stop appearing for calls that were not.
+1. **A tool in the wrong place of kd-hook's list.** The combined hook takes each tool's category from kd-hook's list (`hooks/kd-hook/agents.go`). A new tool the list does not know is held while any gate or Lockdown is on, which is safe but makes the user wait for harmless tools; a tool listed as `pass` that starts to write or run commands (a renamed or repurposed tool) is never gated. Section 6.2 has the check.
+2. **`allow` from a hook.** Since the combined hook, the deck's Allow sends `permissionDecision: "allow"`, and Kiro (1.7.2) then skips its own prompt. If a Kiro update stops honoring it, Allow works as before the combined hook (Kiro's own rules continue and may ask again), which is not unsafe but annoying; if Kiro starts to reject the value, Allow fails as a deny. Test: `ki-deck gate shell on`, let the agent run a command that Kiro would ask about, press Allow: the command must run without a Kiro prompt. (Hook order no longer matters: one hook reports and gates.)
 3. **`ask` from a hook.** When the bridge does not answer, kd-hook prints `{"hookSpecificOutput":{"permissionDecision":"ask",…}}` and Kiro shows its own prompt. If Kiro stops honoring that output, a gated call with Stream Deck closed runs under Kiro's normal rules, which may allow it. Test: quit Stream Deck, `ki-deck gate shell on`, let an agent run a command, confirm Kiro asks; then `ki-deck gate shell off`.
 4. **Lockdown.** `ki-deck lockdown on`, let an agent run a command: kd-hook must deny it at once, without the bridge. Then `ki-deck lockdown off`. (Checked live with 0.14.0 on 2026-12-10.)
 
 Also silent, but harmless: hooks starting to fire for `kiro-cli acp` sessions. Deck sessions would then be reported twice, once from the ACP stream and once from hooks. Test: start a deck session and check that `~/.ki-deck/run/seen-cli` does not change.
 
-**A live check of the gate paths** (needs the user at the deck; reverse it at the end): `ki-deck gate shell on`, let the agent run a harmless command and press Allow, another and press Deny (the agent must get the deny reason), then `ki-deck gate shell off`. The bridge logs each decision (`approval shell for <workspace>: allow (device-0)`) in the plugin log.
+**A live check of the gate paths** (needs the user at the deck; reverse it at the end): `ki-deck gate shell on`, let the agent run a harmless command and press Allow (it runs without a Kiro prompt), another and press Deny (the agent must get the deny reason), then `ki-deck gate shell off`. The bridge logs each decision (`approval shell for <workspace>: allow (device-0)`) in the plugin log.
 
 ## 6. Kiro: part by part
 
@@ -230,20 +230,21 @@ Each part: what ki-deck relies on, where the code is, how it fails, how to confi
 
 ### 6.2 Gate coverage
 
-**Relies on:** hook matchers without regex characters being matched against a tool's ID, alias or **tags**, and on these tags: `shell` (`execute_bash`, `execute_pwsh`, `control_bash_process`, `get_process_output`, `list_processes`, …), `write` (`fs_write`, `fs_append`, `str_replace`, `delete_file`, `edit_code`, `code`, the browser tools, …), `@mcp` (IDs `mcp_<server>_<tool>`). One untagged tool is gated by name: `memory`, through the hook "ki-deck gate memory" with the matcher `^memory$`.
+**Relies on:** kd-hook's tool lists (`kiroTools`, `claudeTools`, `copilotTools` in `hooks/kd-hook/agents.go`) naming every tool the agents have, as shell, write, mcp or pass; MCP tools by prefix (Kiro `mcp_`, Claude Code and Copilot `mcp__`); `memory`'s read-only commands `list` and `get` (`readOnlyCommands`). Hook events name the tool but carry no tags, so Kiro's tags are only the source the list is built from. A tool missing from the list is held while any gate or Lockdown is on.
 
-**Code:** `GATE_COVERED` and `gateCategory()` in `src/bridge/tools.ts`, `READ_ONLY_COMMANDS` there for `memory`, the gate hooks in `hooks/ki-deck.json`, `companionCategory()` in `src/bridge/companion.ts` for Kiro's own prompts.
+**Code:** `toolCategory()` and the lists in `hooks/kd-hook/agents.go`; `GATE_COVERED`, `gateCategory()` and `READ_ONLY_COMMANDS` in `src/bridge/tools.ts` (display category, the UNGATED alert of older hook files, and the bridge's own check of `memory` reads), kept in step with kd-hook's Kiro list by `test/pretool.test.ts`; `companionCategory()` in `src/bridge/companion.ts` for Kiro's own prompts.
 
-**Fails as:** nothing visible (section 5). At best an UNGATED alert for a tool that lost its tag.
+**Fails as:** a new tool makes the user wait on the deck while a gate is on (Session key red, the request banner shows the tool's name and the category "unknown"). A tool wrongly listed as pass: nothing visible (section 5).
 
-**Confirm:** list the tools and their tags in the new Kiro build and compare with `GATE_COVERED`.
+**Confirm:** list the tools and their tags in the new Kiro build and compare with kd-hook's Kiro list (`kd-hook _tools` prints all lists as JSON).
 
 - In `extension.js` (IDE) and `acp-server.js` (kiro-cli), tool definitions carry tags. Kiro 1.6.8 and later write them as constants: search for `_t.SHELL` and `_t.WRITE`, and for `{id:"` followed by `title:` to list the tools.
-- Live, without touching the install: Kiro records every hook run as a `ContextualHookInvoked` line with the hook's `name` in `~/.kiro/sessions/<hash>/<session>/messages.jsonl`, right after the `tool_call` line. Let an agent use a tool once and see whether a `ki-deck gate …` hook follows it.
-- Tools without tags that still write (seen: `smart_relocate`, `semantic_rename`) are not gated by Kiro's tags; note new ones in `CONTEXT.md` section 9.
-- `memory`: check that the tool still has that ID and no write tag (with a write tag, drop the "gate memory" hook, or each call asks twice), and that its read-only `command` values are still `list` and `get`.
+- The tools Kiro actually calls are in the ledger: `cat ~/.ki-deck/data/events-*.jsonl` and count the `tool` of `PreToolUse` lines; any name kd-hook's list lacks shows up there, and as an "unknown" request on the deck.
+- Tools without tags that still write (seen: `smart_relocate`, `semantic_rename`) belong in the write list; note new ones in `CONTEXT.md` section 9.
+- `memory`: check that the tool still has that ID and that its read-only `command` values are still `list` and `get`.
+- Claude Code and Copilot: compare with their tool lists (`CLAUDE_CODE.md`, `COPILOT.md` section 11.1); Copilot's PascalCase hook events use Claude's names.
 
-**Repair:** add the tools to `GATE_COVERED`. If Kiro renamed a tag, change the `matcher` in `hooks/ki-deck.json`. If a dangerous tool has no tag, a hook with a regex matcher on its name can gate it, as for `memory`. Tests: `test/tools.test.ts`, `test/hooks.test.ts`.
+**Repair:** add the tool to the right list in `agents.go` (and, for a gated Kiro tool, to `GATE_COVERED`), then run `go test ./...` in `hooks/kd-hook` and `test/pretool.test.ts`. A new kd-hook reaches users with the next release; until then the tool waits on the deck while a gate is on, which is the safe side.
 
 ### 6.3 Companion: hub connection and approval prompts
 

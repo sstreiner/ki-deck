@@ -14,7 +14,7 @@ describe("gateCategory (which tools Kiro's gate hooks run for)", () => {
     ["edit_code", "write"], // new in Kiro IDE 1.6.8, tagged `write`
     ["create_artifact", "write"],
     ["add_memory", "write"],
-    ["memory", "write"], // no write tag; gated by its own hook (hooks/ki-deck.json, `^memory$`)
+    ["memory", "write"], // no write tag; kd-hook's list gates it (hooks/kd-hook/agents.go), list and get pass
     ["mcp_postgres_query", "mcp"],
     ["smart_relocate", undefined], // checked live: Kiro runs no gate hook for these
     ["semantic_rename", undefined],

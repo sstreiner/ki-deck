@@ -1,9 +1,15 @@
-// The hook file Kiro reads (hooks/ki-deck.json): its shape, its order, and which tools its gate
-// matchers catch under Kiro's matcher rule.
+// The hook file Kiro reads (hooks/ki-deck.json): its shape, and the one combined PreToolUse hook.
+//
+// Until the combined hook, the file had a "tool start" observer plus gate hooks matched by Kiro's
+// tool tags (`shell`, `write`, `@mcp`, and `^memory$` for the untagged memory tool). Hook events
+// carry no tags, so the combined hook takes each tool's category from kd-hook's own lists
+// (hooks/kd-hook/agents.go), the same way for Kiro, Claude Code and Copilot; test/pretool.test.ts
+// keeps the Kiro list in step with the bridge's.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { windowsHookFile } from "../scripts/install/core.mjs";
 
 interface Hook {
   name: string;
@@ -13,26 +19,8 @@ interface Hook {
   action: { type: string; command: string };
 }
 
-const file = JSON.parse(readFileSync(join(import.meta.dirname, "..", "hooks", "ki-deck.json"), "utf8")) as { version: string; hooks: Hook[] };
-const byName = (name: string): Hook => file.hooks.find((h) => h.name === name)!;
-
-/**
- * Kiro's matcher rule for PreToolUse (compileMatcher and hookMatchesTrigger, read in Kiro IDE
- * 1.6.42 and kiro-cli 3.8.2): a matcher without any of \ ^ $ ( ) [ ] { } | + matches a tool's ID
- * or one of its tags, and is also tried as a regular expression on the tool's ID. A matcher with
- * one of them is only that regular expression.
- */
-function kiroMatches(matcher: string, tool: { id: string; tags: string[] }): boolean {
-  const plain = !/[\\^$()[\]{}|+]/.test(matcher);
-  if (plain && (tool.id === matcher || tool.tags.includes(matcher))) return true;
-  return new RegExp(matcher).test(tool.id);
-}
-
-// Tags as Kiro IDE 1.6.42 declares them.
-const memory = { id: "memory", tags: ["builtin", "context"] };
-const addMemory = { id: "add_memory", tags: ["write", "builtin"] };
-const fsWrite = { id: "fs_write", tags: ["write", "builtin"] };
-const readFile = { id: "read_file", tags: ["read", "builtin"] };
+const json = readFileSync(join(import.meta.dirname, "..", "hooks", "ki-deck.json"), "utf8");
+const file = JSON.parse(json) as { version: string; hooks: Hook[] };
 
 describe("hooks/ki-deck.json", () => {
   it("has what Kiro's schema requires on every hook (a file that fails it is dropped whole)", () => {
@@ -46,23 +34,23 @@ describe("hooks/ki-deck.json", () => {
     expect(new Set(file.hooks.map((h) => h.name)).size).toBe(file.hooks.length);
   });
 
-  it("reports a tool's start before any gate hook runs for it (UNGATED relies on that order)", () => {
-    const pre = file.hooks.filter((h) => h.trigger === "PreToolUse").map((h) => h.name);
-    expect(pre[0]).toBe("ki-deck tool start");
-    expect(pre.slice(1)).toEqual(["ki-deck gate shell", "ki-deck gate write", "ki-deck gate mcp", "ki-deck gate memory"]);
+  it("runs one combined hook for every tool call, which reports it and holds it when gated", () => {
+    const pre = file.hooks.filter((h) => h.trigger === "PreToolUse");
+    expect(pre).toHaveLength(1);
+    expect(pre[0]).toMatchObject({ name: "ki-deck tool call", timeout: 600 }); // kd-hook answers at 590 s
+    expect(pre[0]!.matcher).toBeUndefined(); // every tool: the category comes from kd-hook's list
+    expect(pre[0]!.action.command).toMatch(/kd-hook" pretool --agent kiro$/);
   });
 
-  it("gates Kiro's memory tool, which the write matcher misses, with the write gate", () => {
-    const write = byName("ki-deck gate write").matcher!;
-    const gate = byName("ki-deck gate memory");
-    expect(gate.action.command).toMatch(/kd-hook" gate write$/);
-    expect(kiroMatches(write, memory)).toBe(false); // why the hook exists
-    expect(kiroMatches(gate.matcher!, memory)).toBe(true);
-    // Anchored: a plain `memory` would also run for add_memory, which the write gate already
-    // holds, and ask the deck twice for one call.
-    expect(kiroMatches(gate.matcher!, addMemory)).toBe(false);
-    expect(kiroMatches("memory", addMemory)).toBe(true);
-    expect(kiroMatches(gate.matcher!, fsWrite)).toBe(false);
-    expect(kiroMatches(gate.matcher!, readFile)).toBe(false);
+  it("only reports every other event", () => {
+    for (const h of file.hooks.filter((x) => x.trigger !== "PreToolUse")) {
+      expect([h.name, h.action.command]).toEqual([h.name, expect.stringMatching(/kd-hook" observe$/)]);
+      expect(h.timeout).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("names kd-hook.exe on Windows, the combined hook included", () => {
+    const win = JSON.parse(windowsHookFile(json, "C:\\Users\\me\\.ki-deck", "C:\\Users\\me")) as typeof file;
+    expect(win.hooks.find((h) => h.trigger === "PreToolUse")!.action.command).toBe('"%USERPROFILE%\\.ki-deck\\bin\\kd-hook.exe" pretool --agent kiro');
   });
 });

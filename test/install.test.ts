@@ -554,7 +554,7 @@ describe("the hook file on Windows", () => {
     const home = "C:\\Users\\Me";
     const hooks = JSON.parse(windowsHookFile(source, `${home}\\.ki-deck`, home)).hooks as Array<{ action: { command: string } }>;
     expect(hooks.length).toBe(JSON.parse(source).hooks.length);
-    for (const h of hooks) expect(h.action.command).toMatch(/^"%USERPROFILE%\\\.ki-deck\\bin\\kd-hook\.exe" (observe|gate (shell|write|mcp))$/);
+    for (const h of hooks) expect(h.action.command).toMatch(/^"%USERPROFILE%\\\.ki-deck\\bin\\kd-hook\.exe" (observe|pretool --agent kiro)$/);
   });
 
   it("names it by its path for another ki-deck folder (KI_DECK_HOME)", () => {

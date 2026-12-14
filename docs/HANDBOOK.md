@@ -176,8 +176,8 @@ The four reasons that come with it work for any language or tool: *Explain your 
 | <img src="handbook/img/keys/safety/gate-on.svg" width="110" alt="Gate on"> | <img src="handbook/img/keys/safety/gate-off.svg" width="110" alt="Gate off"> | <img src="handbook/img/keys/safety/lockdown-off.svg" width="110" alt="Lockdown off"> | <img src="handbook/img/keys/safety/lockdown-on.svg" width="110" alt="Lockdown on"> |
 | **Gate on:** calls of this kind wait for the deck | **Gate off:** Kiro decides as usual | **Lockdown off** | **Lockdown on:** shell, writes and MCP are blocked in every session |
 
-- **Gates** (Shell, Write, MCP): each press turns one on or off. With a gate on, add Kiro allow rules for that category so you are not asked twice: `ki-deck permissions <workspace>` prints them. Same as `ki-deck gate shell on`.
-- **Lockdown** is the panic button. It denies everything waiting, blocks shell, writes and MCP everywhere, stops every running deck turn, and stays on even if Stream Deck quits, until you press it again (or `ki-deck lockdown off`).
+- **Gates** (Shell, Write, MCP): each press turns one on or off. With a gate on, Allow on the deck approves the call, so Kiro does not ask a second time (its deny rules still win). Same as `ki-deck gate shell on`. While any gate is on, a tool ki-deck does not know yet (from a newer Kiro) waits on the deck as well, marked "unknown".
+- **Lockdown** is the panic button. It denies everything waiting, blocks shell, writes, MCP and unknown tools everywhere (reading and searching still work), stops every running deck turn, and stays on even if Stream Deck quits, until you press it again (or `ki-deck lockdown off`).
 
 ## 6. Session settings and deck sessions
 
