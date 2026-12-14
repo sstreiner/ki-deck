@@ -921,6 +921,8 @@ The plugin's JavaScript and shell scripts need no code signature of their own; o
 
 ### 10.9 Releases on GitHub
 
+The whole routine (dependency checks, the verification steps, version bumps, release notes) is in [docs/MAINTAINING.md](docs/MAINTAINING.md), section 11.
+
 `.github/scripts/release.sh` builds a tag with `make release` and publishes `ki-deck-<version>.pkg`, `ki-deck-<version>-setup.exe` (10.11), `net.streiner.ki-deck.streamDeckPlugin`, `HANDBOOK.pdf` and `SHA256SUMS` as its GitHub release. It runs the same on a Mac (`make publish`) and in `.github/workflows/release.yml`. One Mac builds every file: the Windows installer needs `makensis` (`brew install makensis`; the workflow installs it), which the script checks for first.
 
 1. `make version V=0.13.0`, commit, then tag with the release notes as the message: `git tag -a v0.13.0` (the first line becomes the release title, the rest its notes, followed by GitHub's generated ones).
@@ -978,6 +980,7 @@ ki-deck/
 ├── .github/                              scripts/release.sh builds a tag and publishes its release (make publish);
 │                                         workflows/release.yml runs it on GitHub, by hand for now (10.9); workflows/test.yml tests on macOS and Windows
 ├── docs/HANDBOOK.md                      the user handbook; docs/handbook/img/ holds its generated pictures
+├── docs/MAINTAINING.md                   for maintainers: dependency updates, repairs after a Kiro, Stream Deck or OS update, verify and release
 ├── bin/ki-deck.mjs               CLI (Node, macOS and Windows): doctor, status, gate, lockdown, permissions, profiles [--replace], test, config, uninstall, deck
 ├── bin/ki-deck, ki-deck.cmd      its launchers (sh, cmd), which find a Node: PATH, Stream Deck's, Kiro's
 ├── hooks/                                everything about the hook Kiro runs
