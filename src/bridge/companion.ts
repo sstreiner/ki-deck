@@ -44,6 +44,7 @@ export function parsePostedAsk(raw: unknown): PostedAsk | undefined {
 export function companionCategory(ask: PostedAsk): string {
   const cap = ask.capability ?? "";
   if (cap === "shell") return "shell";
+  if (cap === "fs_read") return "read"; // Kiro asks before reading outside the workspace: a read, not a write
   if (cap.startsWith("fs_")) return "write";
   if (cap === "mcp" || (ask.toolId ?? "").startsWith("mcp_")) return "mcp";
   return categorize(ask.toolId ?? ask.title);

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { contextFromShow, optionOf, parseAskResolved, parsePermissionAsk } from "../src/companion/ask";
+import { companionCategory, type PostedAsk } from "../src/bridge/companion";
 import { parseCommand } from "../src/companion/bridge-link";
 import { ContextPoller } from "../src/companion/context";
 import { HubClient, pickEndpoint, type Endpoint, type HubEvents, type SocketLike } from "../src/companion/hub";
@@ -75,6 +76,32 @@ describe("parsePermissionAsk", () => {
     expect(optionOf(ask, "reject_once")?.optionId).toBe("reject");
     expect(optionOf(ask, "allow_always")?.optionId).toBe("always-accept");
     expect(optionOf(ask, "nope")).toBeUndefined();
+  });
+});
+
+describe("companionCategory", () => {
+  const ask = (capability: string | undefined, toolId: string): PostedAsk => ({
+    sessionId: "s",
+    toolCallId: "t",
+    toolId,
+    ...(capability ? { capability } : {}),
+    title: "x",
+    paths: [],
+  });
+
+  it("names a native prompt by Kiro's consent capability", () => {
+    expect(companionCategory(ask("shell", "execute_bash"))).toBe("shell");
+    expect(companionCategory(ask("fs_write", "fs_write"))).toBe("write");
+    expect(companionCategory(ask("mcp", "mcp_melp_superset_call_tool"))).toBe("mcp");
+  });
+
+  it("calls a read outside the workspace a read, not a write (seen live: read_file in /tmp, Kiro IDE 1.7.2)", () => {
+    expect(companionCategory(ask("fs_read", "read_file"))).toBe("read");
+  });
+
+  it("falls back to the tool name", () => {
+    expect(companionCategory(ask(undefined, "mcp_github_create_issue"))).toBe("mcp");
+    expect(companionCategory(ask(undefined, "web_fetch"))).toBe("web");
   });
 });
 
