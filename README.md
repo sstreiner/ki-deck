@@ -1012,7 +1012,9 @@ ki-deck/
 │   ├── plugin.ts                         registers actions, starts the bridge
 │   ├── actions/                          session-tile, inbox, decision (allow, deny, decide-in-kiro), lockdown, gate, request, usage,
 │   │                                     deck-keys (model, effort, autonomy, stop, prompt), flash (press feedback), press timing
-│   ├── bridge/                           server, sessions, approvals, tools, focus, notify, ledger, config, system,
+│   ├── bridge/                           index (Bridge: wiring, queries, focus), gates (gated calls, decisions, lockdown),
+│   │                                     companion-routes (what the companion posts), session-settings (Model, Effort, Autonomy targets),
+│   │                                     deck-control (deck session commands), server, sessions, approvals, tools, focus, notify, ledger, config, system,
 │   │                                     acp (ACP client), deck (deck sessions), usage (credits), today (ledger stats), companion (native-prompt parse),
 │   │                                     companions (command streams to Kiro windows), report (activity report),
 │   │                                     push (ntfy, Pushover), setup (one-click setup of a packaged plugin)

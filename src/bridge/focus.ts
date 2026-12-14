@@ -12,7 +12,7 @@ export type { Step };
 export type FocusPlan = Step[][];
 
 /** The Kiro IDE's ID on every OS: kd-hook reports it for IDE chats and Kiro's own terminal. */
-const KIRO_BUNDLE = "dev.kiro.desktop";
+export const KIRO_BUNDLE = "dev.kiro.desktop";
 const OPEN = "/usr/bin/open";
 const OSASCRIPT = "/usr/bin/osascript";
 
