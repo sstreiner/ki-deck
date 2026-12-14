@@ -89,8 +89,19 @@ const COMMAND_FIELDS = ["command", "cmd"];
 const PATH_FIELDS = ["path", "file_path", "filePath", "targetFile", "sourcePath", "target_file"];
 const OTHER_FIELDS = ["url", "query", "pattern", "name"];
 
+/**
+ * The files a patch names (`*** Add File: <path>`, `Update File`, `Delete File`): Copilot's file
+ * edits (`apply_patch`, shown to hooks as `Edit`) carry the patch text as their whole input.
+ */
+function patchFiles(input: unknown): string[] {
+  if (typeof input !== "string") return [];
+  return [...input.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => m[1]!.trim()).filter(Boolean);
+}
+
 /** Short, redacted description of what a tool call acts on, for display on a key. */
 export function summarize(toolName: string, input: unknown): string {
+  const files = patchFiles(input);
+  if (files.length) return files.length > 1 ? `${shortPath(files[0]!)} +${files.length - 1}` : shortPath(files[0]!);
   const fields = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   const pick = (names: string[]) => names.map((n) => fields[n]).find((v): v is string => typeof v === "string" && v.trim() !== "");
 
@@ -111,6 +122,9 @@ export function describe(toolName: string, input: unknown, max = 400): string {
   const fields = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   const pick = (names: string[]) => names.map((n) => fields[n]).find((v): v is string => typeof v === "string" && v.trim() !== "");
   const clip = (s: string) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+  const files = patchFiles(input);
+  if (files.length) return clip(files.map(tildify).join(" ⏎ "));
 
   const command = pick(COMMAND_FIELDS);
   if (command) return clip(redact(command.trim().split(/\s*\n\s*/).join(" ⏎ ").replace(/[ \t]+/g, " ")));

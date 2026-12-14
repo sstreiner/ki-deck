@@ -148,15 +148,18 @@ func runPretool(t *testing.T, base string, stub *bridgeStub, agent, tool string,
 func TestPretoolReportsAnUngatedCallAndDecidesNothing(t *testing.T) {
 	base := home(t, "")
 	stub := &bridgeStub{status: 204}
-	if r := runPretool(t, base, stub, agentClaude, "Bash", nil, nil); r != (result{0, "", ""}) {
+	if r := runPretool(t, base, stub, agentClaude, "Bash", map[string]string{"CLAUDE_PROJECT_DIR": "/Users/me/shop"}, nil); r != (result{0, "", ""}) {
 		t.Fatalf("got %+v", r)
 	}
 	h := stub.got.Header
-	if h.Get("X-KD-Mode") != "pretool" || h.Get("X-KD-Category") != "" || h.Get("X-KD-Agent") != "claude" || h.Get("X-KD-Surface") != "cli" {
+	if h.Get("X-KD-Mode") != "pretool" || h.Get("X-KD-Category") != "" || h.Get("X-KD-Agent") != "claude" || h.Get("X-KD-Surface") != "cli" || h.Get("X-KD-Project") != "/Users/me/shop" {
 		t.Errorf("headers %v", h)
 	}
-	if _, err := os.Stat(filepath.Join(base, "run", "seen-cli")); err != nil {
+	if _, err := os.Stat(filepath.Join(base, "run", "seen-claude-cli")); err != nil {
 		t.Errorf("no seen marker: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "run", "seen-cli")); err == nil {
+		t.Errorf("Claude Code's marker took Kiro's name")
 	}
 }
 
@@ -267,6 +270,16 @@ func TestAgentSurfaces(t *testing.T) {
 		if o.surface != c.surface || o.bundle != c.bundle || o.foreign {
 			t.Errorf("%s %v: got %+v", c.agent, c.vars, o)
 		}
+	}
+	project := map[string]string{"CLAUDE_PROJECT_DIR": "/Users/me/shop", "COPILOT_PROJECT_DIR": "/Users/me/api"}
+	if o := resolveAgentOrigin("darwin", agentClaude, env(project), 4242, claude); o.project != "/Users/me/shop" {
+		t.Errorf("Claude Code's project: %+v", o)
+	}
+	if o := resolveAgentOrigin("darwin", agentCopilot, env(project), 4242, table{4242: {ppid: 1, exe: "copilot-runtime"}}); o.project != "/Users/me/api" {
+		t.Errorf("Copilot's project: %+v", o)
+	}
+	if o := resolveAgentOrigin("darwin", agentKiro, env(project), 4242, claude); o.project != "" {
+		t.Errorf("Kiro has no project variable: %+v", o)
 	}
 	if o := resolveAgentOrigin("windows", agentClaude, env(map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}), 10,
 		table{10: {ppid: 9, exe: `C:\Program Files\PowerShell\7\pwsh.exe`}, 9: {ppid: 1, exe: `C:\Users\me\.vscode\extensions\x\claude.exe`}}); o.harness != 9 || o.surface != "ide" {

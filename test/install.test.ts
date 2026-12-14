@@ -499,7 +499,87 @@ describe.runIf(process.platform === "darwin")("macOS login shell PATH", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("Claude Code and Copilot hooks", () => {
+  const claudeHooksOf = (home: string) => JSON.parse(readFileSync(join(home, ".claude", "skills", "ki-deck", "hooks", "hooks.json"), "utf8"));
+  const copilotHooksOf = (home: string) => JSON.parse(readFileSync(join(home, ".copilot", "hooks", "ki-deck.json"), "utf8"));
+
+  it("leaves both out when neither agent is on this machine", async () => {
+    const f = fixture();
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(existsSync(join(f.home, ".claude"))).toBe(false);
+    expect(existsSync(join(f.home, ".copilot"))).toBe(false);
+    expect(f.output()).toContain("Claude Code: not found, skipped");
+    expect(f.output()).toContain("GitHub Copilot: not found, skipped");
+  });
+
+  it("installs Claude Code's plugin, which starts kd-hook directly with its arguments", async () => {
+    const f = fixture();
+    mkdirSync(join(f.home, ".claude"));
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    const dir = join(f.home, ".claude", "skills", "ki-deck");
+    expect(JSON.parse(readFileSync(join(dir, ".claude-plugin", "plugin.json"), "utf8"))).toMatchObject({ name: "ki-deck", version: "0.11.0" });
+    const hooks = claudeHooksOf(f.home).hooks;
+    const kdHook = join(f.base, "bin", "kd-hook");
+    expect(hooks.PreToolUse).toEqual([{ matcher: "*", hooks: [{ type: "command", command: kdHook, args: ["pretool", "--agent", "claude"], timeout: 600 }] }]);
+    expect(hooks.Stop).toEqual([{ hooks: [{ type: "command", command: kdHook, args: ["observe", "--agent", "claude"], timeout: 5 }] }]);
+    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd", "PreCompact", "PostCompact"]);
+    expect(modeOf(join(dir, "hooks", "hooks.json"))).toBe(0o644);
+    expect(f.output()).toContain("in an open one, run /reload-plugins");
+  });
+
+  it("installs Copilot's hook file with PascalCase events, and backs it up under its own name", async () => {
+    const f = fixture({ tools: ["kiro", "code"] }); // VS Code on the PATH, no ~/.copilot yet
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    const file = copilotHooksOf(f.home);
+    const kdHook = join(f.base, "bin", "kd-hook");
+    expect(file.version).toBe(1);
+    expect(file.hooks.PreToolUse).toEqual([
+      { type: "command", bash: `"${kdHook}" pretool --agent copilot`, powershell: `& "${kdHook}" pretool --agent copilot`, timeoutSec: 600 },
+    ]);
+    expect(file.hooks.UserPromptSubmit[0].bash).toBe(`"${kdHook}" observe --agent copilot`);
+
+    // A changed file is backed up as copilot-ki-deck.json, apart from Kiro's ki-deck.json backups.
+    writeFileSync(join(f.home, ".copilot", "hooks", "ki-deck.json"), "{}\n");
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(readdirSync(join(f.base, "backups")).filter((n) => n.includes("ki-deck.json"))).toEqual(["copilot-ki-deck.json.20261112-093005"]);
+  });
+
+  it("follows COPILOT_HOME, and changes nothing in a dry run", async () => {
+    const f = fixture();
+    const copilotHome = join(f.root, "copilot-home");
+    mkdirSync(copilotHome);
+    f.deps.env.COPILOT_HOME = copilotHome;
+    expect(await install(["--yes", "--dry-run"], f.deps)).toBe(0);
+    expect(f.output()).toContain(`would install: ${join(copilotHome, "hooks", "ki-deck.json")}`);
+    expect(existsSync(join(copilotHome, "hooks"))).toBe(false);
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(existsSync(join(copilotHome, "hooks", "ki-deck.json"))).toBe(true);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("ki-deck uninstall", () => {
+  it("removes ki-deck's Claude Code plugin and Copilot hooks, and only those", async () => {
+    const f = fixture({ tools: ["kiro", "code"] });
+    mkdirSync(join(f.home, ".claude"));
+    await install(["--yes"], f.deps);
+    const otherPlugin = join(f.home, ".claude", "skills", "graphify", "SKILL.md");
+    write(otherPlugin, "# not ours\n");
+    const otherCopilot = join(f.home, ".copilot", "hooks", "other.json");
+    write(otherCopilot, "{}\n");
+    symlinkSync(process.execPath, join(f.fakebin, "node"));
+    const result = spawnSync("/bin/sh", [join(REPO, "bin", "ki-deck"), "uninstall", "--yes"], {
+      env: { HOME: f.home, PATH: `${f.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin` },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("ki-deck's Claude Code plugin");
+    expect(existsSync(join(f.home, ".claude", "skills", "ki-deck"))).toBe(false);
+    expect(existsSync(join(f.home, ".copilot", "hooks", "ki-deck.json"))).toBe(false);
+    expect(existsSync(otherPlugin)).toBe(true);
+    expect(existsSync(otherCopilot)).toBe(true);
+  });
+
   it("removes the command's links and keeps the config", async () => {
     const f = fixture();
     await install(["--yes"], f.deps);

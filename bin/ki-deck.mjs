@@ -21,6 +21,9 @@ const MAC = process.platform === "darwin";
 const HOME = homedir();
 const BASE = process.env.KI_DECK_HOME || join(HOME, ".ki-deck");
 const HOOK_FILE = join(HOME, ".kiro", "hooks", "ki-deck.json");
+/** ki-deck's Claude Code plugin and Copilot hook file (scripts/install/core.mjs writes them). */
+const CLAUDE_PLUGIN_DIR = join(HOME, ".claude", "skills", "ki-deck");
+const COPILOT_HOOK_FILE = join(process.env.COPILOT_HOME || join(HOME, ".copilot"), "hooks", "ki-deck.json");
 const KIRO_EXTENSIONS = join(HOME, ".kiro", "extensions");
 const PLUGIN_UUID = "net.streiner.ki-deck";
 const COMPANION_ID = "sstreiner.ki-deck-companion";
@@ -549,6 +552,47 @@ export function hookPrograms(json) {
   return [...programs];
 }
 
+/** The plugin folder holds ki-deck's Claude Code plugin (and nothing else's under that name). */
+function claudePluginIsOurs() {
+  try {
+    const manifest = JSON.parse(readFileSync(join(CLAUDE_PLUGIN_DIR, ".claude-plugin", "plugin.json"), "utf8"));
+    return manifest.name === "ki-deck" && readFileSync(join(CLAUDE_PLUGIN_DIR, "hooks", "hooks.json"), "utf8").includes("kd-hook");
+  } catch {
+    return false;
+  }
+}
+
+/** The Copilot hook file is ki-deck's: it runs kd-hook. */
+function copilotHooksAreOurs() {
+  try {
+    return readFileSync(COPILOT_HOOK_FILE, "utf8").includes("kd-hook");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The programs a Claude Code or Copilot hook file of ki-deck starts: `command` (Claude Code's exec
+ * form) or the quoted program of `bash` / `powershell` (Copilot), for the one this OS runs.
+ * @param {string} json
+ */
+export function agentHookPrograms(json) {
+  /** @type {{ hooks?: Record<string, unknown[]> }} */
+  const file = JSON.parse(json);
+  const programs = new Set();
+  /** @param {unknown} h */
+  const add = (h) => {
+    if (typeof h !== "object" || h === null) return;
+    const hook = /** @type {Record<string, unknown>} */ (h);
+    if (Array.isArray(hook.hooks)) hook.hooks.forEach(add); // Claude Code: matcher groups
+    const line = [hook.command, WIN ? hook.powershell : hook.bash].find((v) => typeof v === "string" && v.includes("kd-hook"));
+    if (typeof line !== "string") return;
+    programs.add(/"([^"]+)"/.exec(line)?.[1] ?? line.split(" ")[0] ?? "");
+  };
+  for (const list of Object.values(file.hooks ?? {})) if (Array.isArray(list)) list.forEach(add);
+  return [...programs];
+}
+
 async function cmdDoctor() {
   let fails = 0;
   const pass = (/** @type {string} */ t) => say(`  ok    ${t}`);
@@ -638,6 +682,51 @@ async function cmdDoctor() {
     warn("companion extension not installed (optional; lets the deck answer Kiro's own IDE prompts). Run the installer");
   }
 
+  for (const [name, found, installed, ours, file, agent, how] of [
+    [
+      "Claude Code",
+      !!which("claude", [join(HOME, ".local", "bin", WIN ? "claude.exe" : "claude")]) || existsSync(join(HOME, ".claude")),
+      existsSync(CLAUDE_PLUGIN_DIR),
+      claudePluginIsOurs(),
+      join(CLAUDE_PLUGIN_DIR, "hooks", "hooks.json"),
+      "claude",
+      "start a NEW Claude Code session (or run /reload-plugins in an open one), send a prompt, run doctor again",
+    ],
+    [
+      "GitHub Copilot",
+      existsSync(dirname(dirname(COPILOT_HOOK_FILE))) || !!which("copilot") || !!which("code"),
+      existsSync(COPILOT_HOOK_FILE),
+      copilotHooksAreOurs(),
+      COPILOT_HOOK_FILE,
+      "copilot",
+      "start a NEW Copilot chat in VS Code (Agent mode), send a prompt, run doctor again",
+    ],
+  ]) {
+    if (!found && !installed) continue;
+    say(/** @type {string} */ (name));
+    if (!installed) {
+      warn(`${name} found, but ki-deck's hooks for it are not installed: run the installer`);
+      continue;
+    }
+    if (!ours) {
+      warn(`${file} is not ki-deck's; the installer leaves it alone`);
+      continue;
+    }
+    try {
+      const missing = agentHookPrograms(readFileSync(/** @type {string} */ (file), "utf8")).filter((p) => !existsSync(p));
+      if (missing.length) fail(`${file} starts programs that do not exist: ${missing.join(", ")}. Run the installer`);
+      else pass(`hooks installed: ${file}`);
+    } catch {
+      fail(`${file} is not valid JSON: run the installer`);
+    }
+    const markers = ["ide", "cli"].map((surface) => join(BASE, "run", `seen-${agent}-${surface}`)).filter((m) => existsSync(m));
+    if (markers.length) {
+      for (const m of markers) pass(`${name} ${m.endsWith("-ide") ? "in VS Code" : "in a terminal"} called the hooks ${age(m)}`);
+    } else {
+      warn(`no event from ${name} yet: ${how}`);
+    }
+  }
+
   say("ki-deck");
   if (WIN) {
     if (existsSync(BASE)) pass(BASE);
@@ -671,8 +760,8 @@ async function cmdDoctor() {
     else warn(`no event from ${what} yet: ${how}`);
   }
   const g = gated();
-  if (g.length) warn(`gated: ${g.join(" ")}. Kiro needs matching allow rules to avoid double prompts: ki-deck permissions <workspace>`);
-  else pass("no gates (Mirror mode): Kiro prompts exactly as before");
+  if (g.length) pass(`gated: ${g.join(" ")}. Those calls wait for the deck, and Allow there approves them (the agents' own deny rules still win)`);
+  else pass("no gates (Mirror mode): the agents prompt exactly as before");
   if (existsSync(join(BASE, "lockdown"))) warn("lockdown is ON: ki-deck lockdown off");
   if (WIN) {
     const onPath = (process.env.PATH ?? "").split(";").some((d) => d && win32.resolve(d).toLowerCase() === win32.resolve(BASE, "bin").toLowerCase());
@@ -1105,8 +1194,12 @@ async function cmdUninstall(args) {
   const fromPkg = !linked && existsSync(PLUGIN_DIR) && hasPkgReceipt();
   const uninstaller = uninstallerIsOurs();
   const companion = existsSync(KIRO_EXTENSIONS) && readdirSync(KIRO_EXTENSIONS).some((d) => d.startsWith(`${COMPANION_ID}-`));
+  const claude = claudePluginIsOurs();
+  const copilot = copilotHooksAreOurs();
   say("This removes:");
   say(`  ${HOOK_FILE}`);
+  if (claude) say(`  ${CLAUDE_PLUGIN_DIR} (ki-deck's Claude Code plugin)`);
+  if (copilot) say(`  ${COPILOT_HOOK_FILE} (ki-deck's Copilot hooks)`);
   say(`  ${join(BASE, "bin")}, ${join(BASE, "run")}, gate and lockdown state`);
   if (purge) say(`  ${BASE} (config, event ledger, backups)`);
   if (linked) say("  the linked Stream Deck plugin");
@@ -1120,6 +1213,8 @@ async function cmdUninstall(args) {
     return 0;
   }
   rmSync(HOOK_FILE, { force: true });
+  if (claude) remove(CLAUDE_PLUGIN_DIR);
+  if (copilot) rmSync(COPILOT_HOOK_FILE, { force: true });
   if (linked) {
     unlinkSync(PLUGIN_DIR);
     say("Plugin unlinked. Quit and reopen Stream Deck to unload it.");
@@ -1152,7 +1247,7 @@ async function cmdUninstall(args) {
     for (const p of ["bin", "run", "gated", "lockdown", "VERSION"]) remove(join(BASE, p));
     say(`Kept ${join(BASE, "config.json")}, data and backups. Use --purge to delete them.`);
   }
-  say("Uninstalled. Running Kiro sessions keep the old hooks until they end; new sessions start clean.");
+  say("Uninstalled. Running Kiro, Claude Code and Copilot sessions keep the old hooks until they end; new sessions start clean.");
   return 0;
 }
 

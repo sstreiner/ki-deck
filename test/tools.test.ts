@@ -109,3 +109,20 @@ describe("redact", () => {
     expect(redact("git status --short")).toBe("git status --short");
   });
 });
+
+describe("Copilot's file edits (the patch text is the whole input)", () => {
+  const patch = "*** Begin Patch\n*** Add File: src/notes/c1-probe.txt\n+probe\n*** Update File: README.md\n@@\n-a\n+b\n*** End Patch\n";
+
+  it("summarizes the first file and how many more", () => {
+    expect(summarize("Edit", patch)).toBe("notes/c1-probe.txt +1");
+    expect(summarize("Edit", "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n")).toBe("old.txt");
+  });
+
+  it("describes every file for the request banner", () => {
+    expect(describeCall("Edit", patch)).toBe("src/notes/c1-probe.txt ⏎ README.md");
+  });
+
+  it("falls back to the tool name for other text", () => {
+    expect(summarize("Edit", "no patch here")).toBe("Edit");
+  });
+});

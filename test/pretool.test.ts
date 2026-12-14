@@ -71,6 +71,11 @@ describe("the combined hook", () => {
     expect(bridge.registry.get("c-1")?.ungated).toBeUndefined(); // no UNGATED alert from the combined hook
   });
 
+  it("carries the window's folder from CLAUDE_PROJECT_DIR to the session, which takes its title from it", async () => {
+    await runHook(home, ["pretool", "--agent", "claude"], call("c-0", "Read", { file_path: "/x" }), { CLAUDE_PROJECT_DIR: "/Users/me/billing" });
+    expect(bridge.registry.get("c-0")).toMatchObject({ workspace: "billing", cwd: "/Users/me/shop", origin: { project: "/Users/me/billing" } });
+  });
+
   it("Claude Code: holds a gated call, and Allow approves it so Claude does not ask again", async () => {
     await bridge.setGate("shell", true);
     const waiting = pretool("claude", call("c-2", "Bash"));

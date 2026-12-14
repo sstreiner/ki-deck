@@ -41,6 +41,26 @@ describe("SessionRegistry", () => {
     expect(r.get("s1")).toMatchObject({ state: "working", turnStartedAt: 0 });
   });
 
+  it("names a Claude Code or Copilot session after its window's folder, not after cwd", () => {
+    const r = new SessionRegistry({ mayNeedYouMs: () => 60_000, staleMs: () => 600_000, idleExpiryMs: () => 3_600_000, isAlive: () => true, home: "/Users/me" });
+    const vscode = { ...meta, agent: "claude" as const, bundle: "com.microsoft.VSCode" };
+    r.ingest({ ...ev("UserPromptSubmit"), session_id: "c1", cwd: "/Users/me/shop/src" }, { ...vscode, project: "/Users/me/shop" }, 0);
+    expect(r.get("c1")).toMatchObject({ workspace: "shop", cwd: "/Users/me/shop/src", origin: { project: "/Users/me/shop" } });
+    r.ingest({ ...ev("UserPromptSubmit"), session_id: "c2", cwd: "/Users/me" }, { ...vscode, project: "/Users/me" }, 0);
+    expect(r.get("c2")?.workspace).toBe("no folder"); // a window without a folder
+    r.ingest({ ...ev("UserPromptSubmit"), session_id: "p1", cwd: "/Users/me/.copilot/chats/b301" }, { ...vscode, agent: "copilot" }, 0);
+    expect(r.get("p1")?.workspace).toBe("no folder");
+    r.ingest({ ...ev("UserPromptSubmit"), session_id: "k1", cwd: "/Users/me" }, meta, 0);
+    expect(r.get("k1")?.workspace).toBe("me"); // Kiro as before
+  });
+
+  it("ends a call that failed (Claude Code and Copilot send PostToolUseFailure)", () => {
+    const r = registry();
+    r.ingest(ev("PreToolUse", { tool_name: "Bash", tool_input: { command: "false" } }), meta, 0);
+    r.ingest(ev("PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "false" }, error: "Exit code 1" }), meta, 100);
+    expect(r.get("s1")).toMatchObject({ state: "working", pending: [] });
+  });
+
   it("matches PostToolUse by name when the input differs", () => {
     const r = registry();
     r.ingest(ev("PreToolUse", { tool_name: "fs_write", tool_input: { path: "a.ts" } }), meta, 0);

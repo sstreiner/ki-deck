@@ -35,6 +35,9 @@ type origin struct {
 	// The hook file belongs to another agent than the one that ran it (Copilot runs a
 	// repository's Claude Code hooks too): kd-hook then decides nothing and reports nothing.
 	foreign bool
+	// The folder the agent's window or session opened (CLAUDE_PROJECT_DIR, COPILOT_PROJECT_DIR).
+	// Unlike the event's cwd it does not follow `cd`, so focus can raise the window that has it.
+	project string
 }
 
 // resolveOrigin finds the agent harness and its terminal from the hook's parent.
@@ -124,12 +127,14 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 	}
 	switch agent {
 	case agentClaude:
+		o.project = getenv("CLAUDE_PROJECT_DIR")
 		o.foreign = strings.HasPrefix(harness, "copilot")
 		switch getenv("CLAUDE_CODE_ENTRYPOINT") {
 		case "claude-vscode", "claude-desktop":
 			o.surface = "ide"
 		}
 	case agentCopilot:
+		o.project = getenv("COPILOT_PROJECT_DIR")
 		if harness == "copilot-runtime" {
 			o.surface = "ide"
 		}
@@ -162,6 +167,7 @@ func (o origin) headers(getenv func(string) string) [][2]string {
 		{"X-KD-Tty", o.tty},
 		{"X-KD-Pid", pid},
 		{"X-KD-Ancestors", strings.Join(ancestors, ",")},
+		{"X-KD-Project", o.project},
 	}
 }
 

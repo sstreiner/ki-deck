@@ -58,6 +58,79 @@ export function windowsHookFile(json, base, home) {
   return `${JSON.stringify(file, null, 2)}\n`;
 }
 
+/** The name of ki-deck's Claude Code plugin, a folder in ~/.claude/skills that Claude Code loads by itself. */
+export const CLAUDE_PLUGIN = "ki-deck";
+
+/**
+ * The plugin's hooks/hooks.json. kd-hook is started directly with its arguments (`command` plus
+ * `args`, no shell): Claude Code would otherwise run hooks through sh, Git Bash or PowerShell,
+ * each quoting differently. Claude Code runs all matching hooks of an event at once, so one
+ * combined PreToolUse hook reports and gates (CLAUDE_CODE.md section 11).
+ * @param {string} kdHook absolute path of kd-hook
+ */
+export function claudeHooks(kdHook) {
+  const hook = (/** @type {string} */ mode, timeout = 5) => ({ type: "command", command: kdHook, args: [mode, "--agent", "claude"], timeout });
+  const observe = (/** @type {boolean} */ tools) => [{ ...(tools ? { matcher: "*" } : {}), hooks: [hook("observe")] }];
+  const file = {
+    description: "ki-deck: reports Claude Code sessions to Stream Deck, and holds gated tool calls for a decision on the deck.",
+    hooks: {
+      SessionStart: observe(false),
+      UserPromptSubmit: observe(false),
+      PreToolUse: [{ matcher: "*", hooks: [hook("pretool", 600)] }],
+      PostToolUse: observe(true),
+      PostToolUseFailure: observe(true),
+      Stop: observe(false),
+      SessionEnd: observe(false),
+      PreCompact: observe(false),
+      PostCompact: observe(false),
+    },
+  };
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+/** The plugin's .claude-plugin/plugin.json. @param {string} version */
+export function claudePluginManifest(version) {
+  const manifest = {
+    name: CLAUDE_PLUGIN,
+    version: version || "0.0.0",
+    description: "Track and steer Claude Code sessions from an Elgato Stream Deck: ki-deck's hooks. Installed by the ki-deck installer.",
+    author: { name: "sstreiner" },
+    homepage: "https://github.com/sstreiner/ki-deck",
+    license: "MIT",
+  };
+  return `${JSON.stringify(manifest, null, 2)}\n`;
+}
+
+/**
+ * Copilot's hook file (~/.copilot/hooks/ki-deck.json, read by VS Code's Copilot chats and the
+ * Copilot CLI). PascalCase events send what kd-hook and the bridge read: snake_case fields and
+ * Claude Code's tool names (COPILOT.md section 11.1). Copilot runs `bash` on macOS and Linux and
+ * `powershell` on Windows.
+ * @param {string} kdHook absolute path of kd-hook
+ */
+export function copilotHooks(kdHook) {
+  const hook = (/** @type {string} */ mode, timeoutSec = 5) => ({
+    type: "command",
+    bash: `"${kdHook}" ${mode} --agent copilot`,
+    powershell: `& "${kdHook}" ${mode} --agent copilot`,
+    timeoutSec,
+  });
+  const file = {
+    version: 1,
+    hooks: {
+      SessionStart: [hook("observe")],
+      UserPromptSubmit: [hook("observe")],
+      PreToolUse: [hook("pretool", 600)],
+      PostToolUse: [hook("observe")],
+      PostToolUseFailure: [hook("observe")],
+      Stop: [hook("observe")],
+      SessionEnd: [hook("observe")],
+      PreCompact: [hook("observe")],
+    },
+  };
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
 export const USAGE = `Usage: scripts/install.sh [options]      (Windows: scripts\\install.cmd [options])
 
   --yes, -y          Accept the plan without asking (required when not run from a terminal)
@@ -71,7 +144,8 @@ export const USAGE = `Usage: scripts/install.sh [options]      (Windows: scripts
 const NEXT_STEPS = `
 Next steps
   1. Start a NEW chat session in Kiro (and restart any kiro-cli session) so the hooks load,
-     send one prompt, then run: ki-deck doctor
+     send one prompt, then run: ki-deck doctor. The same for Claude Code (a new session, or
+     /reload-plugins in an open one) and Copilot (a new chat), when the installer found them.
   2. Reload open Kiro windows (Command Palette -> Developer: Reload Window) so the companion
      extension loads; then the deck can answer Kiro's own IDE approval prompts.
   3. Put the keys on your devices: ki-deck profiles (Stream Deck asks once per device), or drag
@@ -405,6 +479,9 @@ class Installer {
     this.base = deps.env.KI_DECK_HOME || join(deps.home, ".ki-deck");
     this.hookDir = join(deps.home, ".kiro", "hooks");
     this.hookFile = join(this.hookDir, "ki-deck.json");
+    this.claudePluginDir = join(deps.home, ".claude", "skills", CLAUDE_PLUGIN);
+    this.copilotHome = deps.env.COPILOT_HOME || join(deps.home, ".copilot");
+    this.copilotHookFile = join(this.copilotHome, "hooks", "ki-deck.json");
     this.pluginDir = join(deps.root, `${PLUGIN_UUID}.sdPlugin`);
     this.extDir = join(deps.root, "extension");
     // A packaged plugin's setup/ folder (scripts/package.mjs): Stream Deck already installed the
@@ -465,8 +542,12 @@ class Installer {
     this.installContent(readFileSync(src), dest, mode);
   }
 
-  /** Writes `content` to `dest` with `mode`, as installFile does. @param {Buffer | string} text @param {string} dest @param {number} mode */
-  installContent(text, dest, mode) {
+  /**
+   * Writes `content` to `dest` with `mode`, as installFile does. `backupName` names its backups
+   * when two installed files share a name (Kiro's and Copilot's ki-deck.json).
+   * @param {Buffer | string} text @param {string} dest @param {number} mode @param {string} [backupName]
+   */
+  installContent(text, dest, mode, backupName = basename(dest)) {
     const content = typeof text === "string" ? Buffer.from(text, "utf8") : text;
     const exists = existsSync(dest);
     if (exists && readFileSync(dest).equals(content)) {
@@ -478,7 +559,7 @@ class Installer {
       return;
     }
     if (exists) {
-      const backup = join(this.base, "backups", `${basename(dest)}.${stamp(this.now())}`);
+      const backup = join(this.base, "backups", `${backupName}.${stamp(this.now())}`);
       copyFileSync(dest, backup);
       const old = statSync(dest);
       chmodSync(backup, old.mode & 0o7777);
@@ -539,6 +620,11 @@ class Installer {
     } else {
       this.warn("kiro-cli not found (optional).");
     }
+    // The other agents: their hook files go in when they are on this machine.
+    const claudeFound = which("claude", d.env.PATH) !== undefined || existsSync(join(d.home, ".claude"));
+    const copilotFound = existsSync(this.copilotHome) || which("copilot", d.env.PATH) !== undefined || which("code", d.env.PATH) !== undefined;
+    if (claudeFound) this.say("  Claude Code found");
+    if (copilotFound) this.say("  GitHub Copilot found (VS Code or the Copilot CLI)");
 
     const pluginReady = !this.packaged && !o.skipPlugin && existsSync(join(d.root, "package.json")) && existsSync(this.pluginDir);
     if (pluginReady) {
@@ -566,6 +652,14 @@ class Installer {
     else this.say("  gated categories: unchanged (none on a fresh install, so Kiro prompts exactly as before)");
     this.say(`  ${this.hookFile}`);
     this.say(`    global Kiro hooks: every new Kiro IDE and CLI session on this ${p.machine} reports to Stream Deck`);
+    if (claudeFound) {
+      this.say(`  ${this.claudePluginDir}`);
+      this.say("    a Claude Code plugin with ki-deck's hooks: new Claude Code sessions (terminal and VS Code) report to Stream Deck");
+    }
+    if (copilotFound) {
+      this.say(`  ${this.copilotHookFile}`);
+      this.say("    Copilot hooks: new Copilot chats in VS Code and the Copilot CLI report to Stream Deck");
+    }
     const installedPlugin = join(p.pluginsDir, `${PLUGIN_UUID}.sdPlugin`);
     if (this.packaged) {
       this.say("  Stream Deck plugin: installed from the package (Stream Deck manages it)");
@@ -617,6 +711,37 @@ class Installer {
     const hooks = readFileSync(join(d.root, "hooks", "ki-deck.json"), "utf8");
     this.installContent(windows ? windowsHookFile(hooks, this.base, d.home) : hooks, this.hookFile, 0o644);
     for (const other of this.otherHookFiles()) this.say(`  note: ${other} also hooks into Kiro; both run side by side`);
+
+    this.step("Claude Code and Copilot hooks");
+    const kdHook = join(this.base, "bin", kdHookName);
+    if (claudeFound) {
+      for (const sub of [".claude-plugin", "hooks"]) {
+        const dir = join(this.claudePluginDir, sub);
+        if (o.dry) {
+          if (!existsSync(dir)) this.say(`  would create: ${dir}`);
+        } else {
+          mkdirSync(dir, { recursive: true });
+        }
+      }
+      const version = this.packaged ? readText(join(d.root, "PACKAGED")) : this.repoVersion();
+      this.installContent(claudePluginManifest(version), join(this.claudePluginDir, ".claude-plugin", "plugin.json"), 0o644, "claude-plugin.json");
+      this.installContent(claudeHooks(kdHook), join(this.claudePluginDir, "hooks", "hooks.json"), 0o644, "claude-hooks.json");
+      this.say("    new Claude Code sessions load it; in an open one, run /reload-plugins");
+    } else {
+      this.say("  Claude Code: not found, skipped");
+    }
+    if (copilotFound) {
+      const dir = dirname(this.copilotHookFile);
+      if (o.dry) {
+        if (!existsSync(dir)) this.say(`  would create: ${dir}`);
+      } else {
+        mkdirSync(dir, { recursive: true });
+      }
+      this.installContent(copilotHooks(kdHook), this.copilotHookFile, 0o644, "copilot-ki-deck.json");
+      this.say("    new Copilot chats load it");
+    } else {
+      this.say("  GitHub Copilot: not found, skipped");
+    }
 
     this.step("Command line");
     if (windows) await this.addToPath();

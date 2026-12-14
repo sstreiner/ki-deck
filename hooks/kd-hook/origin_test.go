@@ -107,12 +107,12 @@ func TestUnknownParentStillReportsIt(t *testing.T) {
 }
 
 func TestHeaders(t *testing.T) {
-	o := origin{surface: "cli", harness: 42, tty: "ttys002", bundle: "com.googlecode.iterm2", ancestors: []int{42, 41}}
+	o := origin{surface: "cli", harness: 42, tty: "ttys002", bundle: "com.googlecode.iterm2", ancestors: []int{42, 41}, project: "/Users/me/shop"}
 	h := o.headers(env(map[string]string{"TERM_PROGRAM": "iTerm.app", "TERM_SESSION_ID": "w0t0p0:ABC", "TMUX_PANE": "%3"}))
 	want := [][2]string{
 		{"X-KD-Surface", "cli"}, {"X-KD-Bundle", "com.googlecode.iterm2"}, {"X-KD-Term", "iTerm.app"},
 		{"X-KD-Term-Session", "w0t0p0:ABC"}, {"X-KD-Tmux-Pane", "%3"}, {"X-KD-Tty", "ttys002"},
-		{"X-KD-Pid", "42"}, {"X-KD-Ancestors", "42,41"},
+		{"X-KD-Pid", "42"}, {"X-KD-Ancestors", "42,41"}, {"X-KD-Project", "/Users/me/shop"},
 	}
 	if !reflect.DeepEqual(h, want) {
 		t.Errorf("got %v", h)

@@ -5,10 +5,11 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bridgeEndpoint as cliEndpoint, hookPrograms, kiroWorkspaceKey as cliKey } from "../bin/ki-deck.mjs";
+import { agentHookPrograms, bridgeEndpoint as cliEndpoint, hookPrograms, kiroWorkspaceKey as cliKey } from "../bin/ki-deck.mjs";
+import { claudeHooks, copilotHooks } from "../scripts/install/core.mjs";
 import { bridgeEndpoint as installerEndpoint } from "../scripts/install/core.mjs";
 import { bridgeEndpoint, isPipe } from "../src/bridge/endpoint";
-import { isAbsolutePath, isWithin, kiroWorkspaceKey, pathKey, samePath } from "../src/bridge/paths";
+import { isAbsolutePath, isWithin, kiroWorkspaceKey, pathKey, samePath, windowFolder } from "../src/bridge/paths";
 import { goTarget as buildTarget, kdHookName as buildName } from "../scripts/build-kd-hook.mjs";
 import { goTarget as setupTarget, kdHookName as setupName } from "../src/bridge/setup";
 import { hookEnv, KD_HOOK } from "./support/kd-hook";
@@ -106,5 +107,23 @@ describe("doctor's hook file check", () => {
     expect(programs[0]).toMatch(/[\\/]\.ki-deck\\bin\\kd-hook\.exe$/);
     expect(programs[0]).not.toContain("%USERPROFILE%");
     expect(programs[1]).not.toContain("$HOME");
+  });
+});
+
+describe("the programs of Claude Code's and Copilot's hook files (doctor)", () => {
+  it("finds kd-hook in Claude Code's exec form and in Copilot's shell commands", () => {
+    expect(agentHookPrograms(claudeHooks("/Users/me/.ki-deck/bin/kd-hook"))).toEqual(["/Users/me/.ki-deck/bin/kd-hook"]);
+    expect(agentHookPrograms(copilotHooks("/Users/me/.ki-deck/bin/kd-hook"))).toEqual(["/Users/me/.ki-deck/bin/kd-hook"]);
+  });
+});
+
+describe("windowFolder", () => {
+  it("is the agent's project folder, unless it is no window's folder", () => {
+    expect(windowFolder("/Users/me/shop", "/Users/me")).toBe("/Users/me/shop");
+    expect(windowFolder("/Users/me", "/Users/me")).toBeUndefined(); // Claude Code in a window without a folder
+    expect(windowFolder("/Users/me/.copilot/chats/b30156c1", "/Users/me")).toBeUndefined(); // Copilot's chat without a folder
+    expect(windowFolder("C:\\Users\\me\\.copilot\\chats\\x", "C:\\Users\\me")).toBeUndefined();
+    expect(windowFolder("relative/dir", "/Users/me")).toBeUndefined();
+    expect(windowFolder(undefined, "/Users/me")).toBeUndefined();
   });
 });

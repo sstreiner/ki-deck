@@ -180,7 +180,7 @@ func run(s *sys) int {
 	endpoint := endpointFor(base, s.goos)
 
 	if mode == "observe" {
-		markSeen(base, o)
+		markSeen(base, agent, o)
 		post(s, endpoint, headers, event, observeTimeout)
 		return 0 // observers never influence the agent
 	}
@@ -227,7 +227,7 @@ func pretool(s *sys, agent, base string) int {
 	}
 	headers := append([][2]string{{"X-KD-Mode", "pretool"}, {"X-KD-Category", sent}, {"X-KD-Agent", agent}}, o.headers(s.getenv)...)
 	endpoint := endpointFor(base, s.goos)
-	markSeen(base, o)
+	markSeen(base, agent, o)
 	if !held {
 		post(s, endpoint, headers, event, observeTimeout)
 		return answer(s.stdout, s.stderr, agent, decision{kind: "none"})
@@ -245,9 +245,15 @@ func (s *sys) origin(agent string) origin {
 	return resolveAgentOrigin(rules, agent, s.getenv, s.ppid, s.procs)
 }
 
-// markSeen leaves a marker so `ki-deck doctor` can prove the agent calls the hooks on each surface.
-func markSeen(base string, o origin) {
-	if f, err := os.Create(filepath.Join(base, "run", "seen-"+o.surface)); err == nil {
+// markSeen leaves a marker so `ki-deck doctor` can prove each agent calls the hooks on each
+// surface: run/seen-<surface> for Kiro (the names doctor always read), run/seen-<agent>-<surface>
+// for the others.
+func markSeen(base, agent string, o origin) {
+	name := "seen-" + o.surface
+	if agent != agentKiro {
+		name = "seen-" + agent + "-" + o.surface
+	}
+	if f, err := os.Create(filepath.Join(base, "run", name)); err == nil {
 		f.Close()
 	}
 }

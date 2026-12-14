@@ -277,6 +277,7 @@ function metaFrom(req: IncomingMessage): HookMeta {
     tty: header(req, "x-kd-tty"),
     ...(/^\d{1,9}$/.test(pid) && Number(pid) > 1 ? { pid: Number(pid) } : {}),
     ...(ancestors.length ? { ancestors } : {}),
+    ...(header(req, "x-kd-project") ? { project: header(req, "x-kd-project") } : {}),
   };
 }
 

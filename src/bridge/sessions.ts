@@ -2,7 +2,8 @@
 // Pure apart from the injected clock values and `isAlive`, so it is unit-tested directly.
 
 import { createHash } from "node:crypto";
-import { pathBasename } from "./paths";
+import { homedir } from "node:os";
+import { pathBasename, windowFolder } from "./paths";
 import { categorize, summarize, type ToolCategory } from "./tools";
 
 /** Where a session runs. `deck`: a session the plugin itself started over ACP (src/bridge/deck.ts). */
@@ -39,6 +40,8 @@ export interface Origin {
   pid?: number; // the agent harness process
   /** The harness and its ancestors, nearest first: finds the IDE terminal kiro-cli runs in. */
   ancestors?: number[];
+  /** The folder the agent's window opened (Claude Code, Copilot); unlike cwd it does not follow `cd`. */
+  project?: string;
 }
 
 export interface HookMeta extends Origin {
@@ -127,6 +130,8 @@ export interface RegistryOptions {
   onRemove?: (s: Session, reason: RemovalReason) => void;
   /** A tool call finished (PostToolUse). Denied calls never finish. */
   onToolDone?: (s: Session, call: ToolCall, now: number) => void;
+  /** The user's home folder, which is no window's folder (windowFolder). Default: this user's. */
+  home?: string;
 }
 
 /** Tool categories Kiro may stop to ask about. A long-pending call here "may need you". */
@@ -141,7 +146,7 @@ const PROMPTING: ReadonlySet<ToolCategory> = new Set(["shell", "write", "mcp"]);
  */
 const AFTER_TURN_TOOLS: ReadonlySet<string> = new Set(["memory"]);
 
-const isToolEvent = (name: string): boolean => name === "PreToolUse" || name === "PostToolUse";
+const isToolEvent = (name: string): boolean => name === "PreToolUse" || name === "PostToolUse" || name === "PostToolUseFailure";
 
 export function toolKey(name: string, input: unknown): string {
   const digest = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
@@ -226,7 +231,8 @@ export class SessionRegistry {
         s.pending.push(call);
         break;
       }
-      case "PostToolUse": {
+      case "PostToolUse":
+      case "PostToolUseFailure": { // Claude Code and Copilot report a failed call separately
         const toolName = str(event.tool_name);
         const done = this.removePending(s, toolName, event.tool_input);
         if (!this.afterTurn(s, toolName)) this.resume(s, now);
@@ -437,6 +443,13 @@ export class SessionRegistry {
     }
     s.surface = meta.surface;
     const o = s.origin;
+    o.project = meta.project || o.project;
+    // Claude Code and Copilot name the window's folder; a window without one runs them in the
+    // home folder or a chat folder, which would only be a confusing title.
+    const home = this.options.home ?? homedir();
+    const folder = windowFolder(o.project, home);
+    if (folder) s.workspace = pathBasename(folder) || folder;
+    else if (s.agent !== "kiro" && s.cwd && !windowFolder(s.cwd, home)) s.workspace = "no folder";
     o.bundle = meta.bundle || o.bundle;
     o.term = meta.term || o.term;
     o.termSession = meta.termSession || o.termSession;

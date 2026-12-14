@@ -57,3 +57,15 @@ export function kiroWorkspaceKey(path: string): string {
   const normalized = isWindowsPath(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
+
+/**
+ * The folder an agent's window has open (Claude Code's CLAUDE_PROJECT_DIR, Copilot's
+ * COPILOT_PROJECT_DIR), or undefined when there is none: a VS Code window without a folder runs
+ * Claude Code in the home folder and Copilot in ~/.copilot/chats/<id>. Opening either would make
+ * VS Code open a new window instead of raising the session's.
+ */
+export function windowFolder(project: string | undefined, home: string): string | undefined {
+  if (!project || !isAbsolutePath(project) || samePath(project, home)) return undefined;
+  if (/[\\/]\.copilot[\\/]chats([\\/]|$)/.test(project)) return undefined;
+  return project;
+}

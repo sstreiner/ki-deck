@@ -58,6 +58,8 @@ ki-deck is an independent project, not affiliated with or endorsed by Amazon or 
 
    It should report `Kiro IDE called the hooks 12s ago`. The installer links `ki-deck` into the first writable folder on your `PATH` among `~/.local/bin`, `~/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. If there is none, it prints the line to add to `~/.zshrc`: `export PATH="$HOME/.ki-deck/bin:$PATH"`.
 
+   **Claude Code and GitHub Copilot (in progress).** When the installer finds them, it also installs ki-deck's hooks for them: a Claude Code plugin in `~/.claude/skills/ki-deck/` (loaded by new Claude Code sessions in the terminal and in VS Code; in an open one, run `/reload-plugins`) and `~/.copilot/hooks/ki-deck.json` (new Copilot chats in VS Code and the Copilot CLI). Their sessions report to the deck, gates and Lockdown apply to them the same way, and Allow approves a gated call without the agent asking again. A Session key press brings the session's VS Code window forward, and for Claude Code also opens the conversation; the first time, VS Code asks "Allow 'Claude Code for VS Code' extension to open this URI?": tick "Do not ask me again for this extension". `doctor` lists each agent it found. Still to come: the agent's mark on the keys, and answering their own approval prompts from the deck.
+
 3. Put the keys on your devices. For Stream Deck Mobile, pair the phone first from the Stream Deck app's device menu with "Add Mobile Device". Then either:
 
    ```sh
@@ -845,12 +847,14 @@ With a gate on, put Allow and Deny keys on the deck (or use the profile), otherw
 | Path | Purpose |
 |---|---|
 | `~/.kiro/hooks/ki-deck.json` | Global Kiro hooks |
+| `~/.claude/skills/ki-deck/` | ki-deck's Claude Code plugin (`.claude-plugin/plugin.json`, `hooks/hooks.json`), when Claude Code is installed |
+| `~/.copilot/hooks/ki-deck.json` | ki-deck's Copilot hooks (`$COPILOT_HOME/hooks` when set), when VS Code or the Copilot CLI is installed |
 | `~/.ki-deck/bin/kd-hook` | Hook client |
 | `~/.ki-deck/bin/ki-deck`, `ki-deck.mjs` | CLI: the launcher and the command it runs on Node |
 | `~/.ki-deck/config.json` | Preferences (`600`) |
 | `~/.ki-deck/gated` | Gated categories, one per line (`600`) |
 | `~/.ki-deck/lockdown` | Present while lockdown is on |
-| `~/.ki-deck/run/` | Bridge socket and the `seen-ide` and `seen-cli` markers |
+| `~/.ki-deck/run/` | Bridge socket and the markers that show `doctor` which agent called the hooks (`seen-ide`, `seen-cli` for Kiro, `seen-claude-ide` and so on for the others) |
 | `~/.ki-deck/data/events-YYYY-MM-DD.jsonl` | Event ledger, one file per day (`600`) |
 | `~/.ki-deck/deck/<session>.md` | Deck session transcripts (`600`), created when a deck session starts |
 | `~/.ki-deck/backups/` | Files replaced by re-installs, and profiles replaced by `profiles --replace`; each install keeps the newest 3 of each |

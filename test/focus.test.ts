@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Companions, parseCompanionInfo } from "../src/bridge/companions";
 import { ideRootFor, planFocus } from "../src/bridge/focus";
@@ -58,6 +60,46 @@ describe("planFocus", () => {
   it("focuses the IDE window that contains a kiro-cli in Kiro's terminal", () => {
     const s = session("cli", { bundle: "dev.kiro.desktop", term: "kiro", tty: "ttys009" }, "/Users/me/shop/api");
     expect(planFocus(s, ["/Users/me/shop", "/Users/me/other"], bins)[0]).toEqual(OPEN_IN_KIRO("/Users/me/shop"));
+  });
+});
+
+describe("planFocus for VS Code sessions", () => {
+  const vscode = (agent: Session["agent"], bundle = "com.microsoft.VSCode", project = "/Users/me/shop") => ({
+    ...session("ide", { bundle, project }, "/Users/me/shop/src"),
+    id: "fdd0b04a-9eee-4f9f-b500-302f433175ef",
+    agent,
+  });
+
+  it("raises the VS Code window of the window's folder (not cwd), then opens the Claude Code conversation by link", () => {
+    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"] };
+    expect(planFocus(vscode("claude"), [], bins)).toEqual([
+      [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode", "/Users/me/shop"] }, link],
+      [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }, link],
+    ]);
+  });
+
+  it("uses the Insiders scheme there, and no link in an editor it does not know", () => {
+    expect(planFocus(vscode("claude", "com.microsoft.VSCodeInsiders"), [], bins)[0]![1]!.args[0]).toMatch(/^vscode-insiders:\/\//);
+    expect(planFocus(vscode("claude", "com.todesktop.230313mzl4w4u92"), [], bins)[0]).toHaveLength(1);
+  });
+
+  it("only raises the window for Copilot, and never opens Kiro", () => {
+    expect(planFocus(vscode("copilot"), [], bins)).toEqual([
+      [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode", "/Users/me/shop"] }],
+      [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }],
+    ]);
+    expect(planFocus(vscode("copilot", "", ""), [], bins)).toEqual([[{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }]]);
+  });
+
+  it("opens no folder for a window without one, which would make VS Code open a new window", () => {
+    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"] };
+    for (const project of [homedir(), join(homedir(), ".copilot", "chats", "b30156c1-557e-4051-ab22-dc460474bd58"), ""]) {
+      expect(planFocus(vscode("claude", "com.microsoft.VSCode", project), [], bins)).toEqual([[{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }, link]]);
+    }
+  });
+
+  it("has no plan yet on Windows and Linux (rather than Kiro's window)", () => {
+    expect(planFocus(vscode("claude"), [], { ...bins, kiroApp: "C:\\Kiro\\Kiro.exe" }, undefined, "win32")).toEqual([]);
   });
 });
 

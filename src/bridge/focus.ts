@@ -3,7 +3,8 @@
 // AppleScript receives values as argv, never through string building.
 
 import { openFile, type DesktopOS, type Step } from "./desktop";
-import { isWithin } from "./paths";
+import { homedir } from "node:os";
+import { isWithin, windowFolder } from "./paths";
 import type { Session } from "./sessions";
 import type { Executables } from "./system";
 
@@ -53,6 +54,11 @@ const TERMINAL_SELECT_TTY = `on run argv
   error "tab not found"
 end run`;
 
+/** Where a VS Code session lives when kd-hook saw no bundle ID. */
+const VSCODE_BUNDLE = "com.microsoft.VSCode";
+/** URL schemes of the VS Code builds whose Claude Code extension opens a conversation by link. */
+const VSCODE_SCHEMES: Readonly<Record<string, string>> = { "com.microsoft.VSCode": "vscode", "com.microsoft.VSCodeInsiders": "vscode-insiders" };
+
 const activate = (bundle: string): Step => ({ cmd: OPEN, args: ["-b", bundle] });
 const openIn = (bundle: string, path: string): Step => ({ cmd: OPEN, args: ["-b", bundle, path] });
 
@@ -72,6 +78,8 @@ export function planFocus(s: Session, ideRoots: string[], bins: Executables, tra
     if (transcript) plans.push([openIn(KIRO_BUNDLE, transcript)], [{ cmd: OPEN, args: ["-t", transcript] }]);
     return plans;
   }
+
+  if (s.surface === "ide" && s.agent !== "kiro") return planVsCode(s);
 
   if (s.surface === "ide") {
     // Opening the folder in the running Kiro raises the window that has it open (tested on
@@ -112,8 +120,30 @@ export function planFocus(s: Session, ideRoots: string[], bins: Executables, tra
  * that raises the window that has it open. Never without a folder: that may open a new window.
  * Terminals cannot be raised by session there; tmux panes are still selected on Linux.
  */
+/**
+ * Claude Code's panel and Copilot chats in VS Code (or another editor): opening the window's own
+ * folder raises the window that has it (as for Kiro), and Claude Code's extension then shows the
+ * conversation for `vscode://anthropic.claude-code/open?session=<id>` (CLAUDE_CODE.md section
+ * 11.4), which it looks up in the focused window. Only the folder the agent names as its window's
+ * (`origin.project`) is opened, never cwd: cwd follows `cd`, and a folder no window has open, or
+ * the home folder of a window without one, would make VS Code open a new window. Without a folder
+ * the app is only brought forward. Copilot has no link for a chat (yet).
+ */
+function planVsCode(s: Session): FocusPlan {
+  const bundle = s.origin.bundle || VSCODE_BUNDLE;
+  const scheme = VSCODE_SCHEMES[bundle];
+  const link = s.agent === "claude" && scheme ? [{ cmd: OPEN, args: [`${scheme}://anthropic.claude-code/open?session=${encodeURIComponent(s.id)}`] }] : [];
+  const folder = windowFolder(s.origin.project, homedir());
+  const plans: FocusPlan = [];
+  if (folder) plans.push([openIn(bundle, folder), ...link]);
+  plans.push([activate(bundle), ...link]);
+  return plans;
+}
+
 function planByPath(s: Session, ideRoots: string[], bins: Executables, transcript: string | undefined, os: "win32" | "linux"): FocusPlan {
   const plans: FocusPlan = [];
+  // VS Code sessions on Windows and Linux: not built yet (the Windows step); no plan beats Kiro's window.
+  if (s.surface === "ide" && s.agent !== "kiro") return plans;
   const kiro = bins.kiroApp;
   if (s.surface === "deck") {
     if (transcript) {
