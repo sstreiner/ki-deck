@@ -7,7 +7,7 @@
 // tier 2. Bridge wires them up and forwards the keys' calls, so src/actions/ sees one object.
 
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ApprovalQueue, type Approval, type Decision } from "./approvals";
@@ -29,11 +29,24 @@ import { Pusher, type Fetch } from "./push";
 import { renderReport, ReportBuilder } from "./report";
 import { listen, type BridgeServer, type HookRequest, type Reply } from "./server";
 import { SessionSettings } from "./session-settings";
-import { attentionOf, SessionRegistry, type Attention, type HookEvent, type HookMeta, type Session, type ToolCall } from "./sessions";
+import {
+  AGENTS,
+  attentionOf,
+  parseAgent,
+  SessionRegistry,
+  type Agent,
+  type Attention,
+  type HookEvent,
+  type HookMeta,
+  type Session,
+  type Surface,
+  type ToolCall,
+} from "./sessions";
 import { findExecutables, isAlive, runCommand, toolEnv, type Executables, type Runner } from "./system";
 import { ledgerFile, localDate, Today } from "./today";
 import type { GateCategory } from "./tools";
 import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageTiming } from "./usage";
+import { parseGlyph, setAgentGlyphs, type Glyph } from "../render/agent-icons";
 
 export { DeckRefusal } from "./deck-control";
 export { LOCKDOWN_REASON, type DecideOptions } from "./gates";
@@ -131,6 +144,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private emitQueued = false;
   private attentionKey = "";
   private readonly mayNeedYouNotified = new Set<string>();
+  /** Agents that called the hooks (kd-hook's markers) or had a session here that left; never shrinks. */
+  private readonly seenAgents = new Set<Agent>();
+  /** The config the agent glyphs were read for: a reload of config.json reads them again. */
+  private agentIconsFor?: Config;
 
   constructor(private readonly options: BridgeOptions) {
     super();
@@ -160,6 +177,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       idleExpiryMs: () => this.settings.idleExpiryHours * 3_600_000,
       isAlive: options.isAlive ?? isAlive,
       onRemove: (s, reason) => {
+        // Its agent stays seen, also when kd-hook wrote no marker (deck sessions run no hooks).
+        this.seenAgents.add(s.agent);
         this.mayNeedYouNotified.delete(s.id);
         this.sessionSettings.forget(s.id);
         this.companions.forgetSession(s.id);
@@ -289,6 +308,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     await this.today.load().catch((err: Error) => this.log.warn(`today: cannot read the ledger: ${err.message}`));
     // kd-hook's markers and the companion's traces go here (on Windows there is no socket file in it).
     await mkdir(join(this.paths.base, "run"), { recursive: true, mode: 0o700 });
+    await this.loadSeenAgents();
+    await this.loadAgentIcons();
     this.server = await listen(
       this.paths.socket,
       {
@@ -353,6 +374,20 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   /** The approval the Allow and Deny keys act on: the oldest one waiting. */
   targetApproval(): Approval | undefined {
     return this.approvals.pending()[0];
+  }
+
+  /**
+   * The agents the deck has seen, in a fixed order. With more than one, keys that act on a
+   * session show whose it is (the agent mark); with one, they look as they did with Kiro alone.
+   */
+  agentsSeen(): Agent[] {
+    const live = new Set(this.registry.all().map((s) => s.agent));
+    return AGENTS.filter((a) => this.seenAgents.has(a) || live.has(a));
+  }
+
+  /** Where the session of an approval runs. Companion prompts come from Kiro IDE windows. */
+  approvalSurface(approval: Approval): Surface {
+    return this.registry.get(approval.sessionId)?.surface ?? (approval.source === "deck" ? "deck" : "ide");
   }
 
   get lockdown(): boolean {
@@ -654,6 +689,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const promptEnded = (s: Session) => s.promptOnly === true && this.approvals.forSession(s.id).length === 0;
     if (this.registry.removeWhere(promptEnded, "prompt-ended")) changed = true;
     if (this.gates.followFiles()) changed = true; // `ki-deck lockdown` and `ki-deck gate` only write files
+    if (this.agentIconsFor !== undefined && this.agentIconsFor !== this.settings) void this.loadAgentIcons(); // config.json was reloaded
     const inbox = this.inbox();
     const key = inbox.map((i) => `${i.session.id}:${i.attention.kind}`).join(",");
     if (key !== this.attentionKey) {
@@ -668,6 +704,46 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       }
     }
     if (changed) this.changed();
+  }
+
+  /**
+   * kd-hook leaves `run/seen-<surface>` for Kiro and `run/seen-<agent>-<surface>` for the others
+   * (hooks/kd-hook/main.go, `markSeen`), so an agent seen before a restart still counts.
+   */
+  private async loadSeenAgents(): Promise<void> {
+    const names = await readdir(join(this.paths.base, "run")).catch(() => [] as string[]);
+    for (const name of names) {
+      const m = /^seen-(?:([a-z]+)-)?(?:ide|cli)$/.exec(name);
+      if (!m) continue;
+      const agent = m[1] === undefined ? "kiro" : parseAgent(m[1]);
+      if (agent) this.seenAgents.add(agent);
+    }
+  }
+
+  /**
+   * Reads the SVG files config.json `agentIcons` names (absolute, or from `~/`) and hands their
+   * shapes to the renderer; an agent without a usable file keeps ki-deck's own glyph, and the log
+   * says why. Read again whenever config.json changes.
+   */
+  private async loadAgentIcons(): Promise<void> {
+    const config = this.settings;
+    this.agentIconsFor = config;
+    const glyphs: Partial<Record<Agent, Glyph>> = {};
+    for (const agent of AGENTS) {
+      const file = config.agentIcons[agent].trim();
+      if (!file) continue;
+      const path = file === "~" || file.startsWith("~/") ? join(homedir(), file.slice(1)) : file;
+      try {
+        const result = parseGlyph(await readFile(path, "utf8"));
+        if ("glyph" in result) glyphs[agent] = result.glyph;
+        else this.log.warn(`agentIcons.${agent}: ${path} ${result.error}; keeping ki-deck's own glyph`);
+      } catch (err) {
+        this.log.warn(`agentIcons.${agent}: cannot read ${path} (${err instanceof Error ? err.message : String(err)}); keeping ki-deck's own glyph`);
+      }
+    }
+    // config.json may have changed again while the files were read; the next tick catches up.
+    if (this.agentIconsFor === config) setAgentGlyphs(glyphs);
+    this.changed();
   }
 
   /** Coalesces bursts of hook events into one re-render. */
@@ -699,6 +775,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       // `host`, not `pid`: the CLI reads the bridge's own "pid" from this document.
       companions: this.companions.list().map((c) => ({ host: c.pid, version: c.version })),
       push: this.pusher.status(),
+      // More than one: the keys show agent marks.
+      agents: this.agentsSeen(),
       // Workspaces whose chats reach the deck only through Kiro's prompts (their window runs no hooks).
       noHooks: this.companionRoutes.noHooksWorkspaces(),
     };

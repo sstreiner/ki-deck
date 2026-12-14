@@ -4,15 +4,23 @@ import { inQuietHours, mergeConfig, DEFAULT_CONFIG } from "../src/bridge/config"
 import { formatDuration } from "../src/bridge/notify";
 import type { Session } from "../src/bridge/sessions";
 import {
+  animates,
+  COLORS,
+  decideInLabel,
   escapeXml,
   flow,
+  renderDecision,
+  renderFeedback,
   renderGate,
   renderInbox,
   renderRequest,
+  renderSessionDial,
   renderSessionTile,
   svgDataUrl,
   tileModel,
   truncate,
+  watermarkTone,
+  type DecisionTarget,
   type RequestView,
 } from "../src/render/tiles";
 
@@ -74,7 +82,7 @@ describe("tiles", () => {
     expect(m).toMatchObject({ state: "ungated", detail: "shell: curl x | sh", timer: "2× 2m ago" });
     expect(renderSessionTile(m)).toContain("Ungated");
     expect(renderInbox(1, "shop", false, 0, 1)).toContain(">ungated<");
-    expect(renderInbox(1, "shop", false, 0, 1)).toContain('id="bg8250df"'); // purple for an ungated alert alone
+    expect(renderInbox(1, "shop", false, 0, 1)).toContain(`id="bg${COLORS.magenta.slice(1)}"`); // magenta for an ungated alert alone
     expect(renderInbox(2, "shop", false, 1, 1)).toContain("1 to approve");
   });
 
@@ -128,6 +136,104 @@ describe("request banner", () => {
     expect(renderRequest(view, 1, 4, true)).not.toContain("deploy");
     expect(renderRequest(view, 0, 4, true)).not.toContain("shop");
     expect(renderRequest(undefined, 0, 4, false)).toContain("No request");
+  });
+});
+
+describe("agent marks", () => {
+  const several = ["kiro", "claude", "copilot"] as const;
+  const target: DecisionTarget = { category: "shell", summary: "make deploy", workspace: "shop", position: 1, total: 2 };
+
+  it("leave every key as it was while only one agent was seen", () => {
+    const m = tileModel(base, undefined, 0, false);
+    expect(m).not.toHaveProperty("mark");
+    expect(renderSessionTile(m)).toContain(">CLI<");
+    expect(renderDecision("allow", { ...target, agent: "kiro" }, { presentation: false, agents: ["kiro"] })).toBe(renderDecision("allow", target, { presentation: false }));
+    expect(renderDecision("ask", undefined, { presentation: false, agents: ["kiro"] })).toContain(">In Kiro<");
+    expect(renderDecision("ask", undefined, { presentation: false })).toContain(">In Kiro<");
+    const view = { category: "shell", detail: "ls", workspace: "shop", waitedMs: 0, position: 1, total: 2 };
+    expect(renderRequest({ ...view, agent: "claude" }, 0, 1, false)).toBe(renderRequest(view, 0, 1, false));
+  });
+
+  /** The agent badge's gradient: one per badge, named after the agent. */
+  const badgeOf = (agent: string) => `id="ag${agent}"`;
+
+  it("show the agent badge in place of the surface badge on session keys and dials", () => {
+    const m = tileModel({ ...base, agent: "claude", contextPercent: 38 }, undefined, 0, false, undefined, true);
+    expect(m.mark).toEqual({ agent: "claude", surface: "cli" });
+    const svg = renderSessionTile(m);
+    expect(svg).toContain(badgeOf("claude"));
+    expect(svg).not.toContain(">CLI<");
+    expect(svg).toContain(">38%<"); // the context label makes room for the badge
+    expect(svg).not.toContain("CTX");
+    expect(renderSessionDial(m, 0, 1)).toContain(badgeOf("claude"));
+    expect(renderSessionTile(tileModel({ ...base, surface: "ide" }, undefined, 0, false, undefined, true))).toContain(badgeOf("kiro"));
+    expect(renderSessionTile(tileModel({ ...base, agent: "copilot", surface: "ide" }, undefined, 0, false, undefined, true))).toContain(badgeOf("copilot"));
+  });
+
+  it("draw the agent's glyph behind session and decision keys in the tone opposite to the text", () => {
+    const glyph = (bg: string, fg: string) => {
+      const tone = watermarkTone(bg, fg);
+      return `stroke="${tone.color}" stroke-opacity="${tone.opacity}" stroke-width="2.6"`;
+    };
+    // White text: an engraved, dark glyph. Dark text: a light one. Both stronger than the first 16 %.
+    expect(watermarkTone(COLORS.blue, COLORS.white)).toEqual({ color: "#000000", opacity: 0.34 });
+    expect(watermarkTone(COLORS.amber, COLORS.ink)).toEqual({ color: COLORS.white, opacity: 0.4 });
+    // A dark key: a light glyph, as strong as the text allows.
+    expect(watermarkTone(COLORS.slate, COLORS.mist).color).toBe(COLORS.white);
+    expect(watermarkTone(COLORS.slate, COLORS.mist).opacity).toBeGreaterThan(0.16);
+
+    const svg = renderSessionTile(tileModel({ ...base, agent: "copilot" }, undefined, 0, false, undefined, true));
+    expect(svg).toContain(glyph(COLORS.blue, COLORS.white));
+    const amber = renderSessionTile(tileModel({ ...base, agent: "copilot" }, { kind: "may-need-you", since: 0 }, 30_000, false, undefined, true));
+    expect(amber).toContain(glyph(COLORS.amber, COLORS.ink));
+    expect(renderSessionTile(tileModel(base, undefined, 0, false))).not.toContain('stroke-width="2.6"');
+    expect(renderDecision("deny", { ...target, agent: "claude" }, { presentation: false, agents: several })).toContain(glyph(COLORS.red, COLORS.white));
+    expect(renderDecision("allow", { ...target, agent: "claude" }, { presentation: false, agents: several })).toContain(glyph(COLORS.green, COLORS.ink));
+  });
+
+  it("put the badge on Allow, Deny and the banner, and name the agent's app on Decide in", () => {
+    const copilot: DecisionTarget = { ...target, agent: "copilot", surface: "ide" };
+    for (const kind of ["allow", "deny", "reason", "ask"] as const) {
+      expect(renderDecision(kind, copilot, { presentation: false, agents: several, reason: "Explain your plan first" }), kind).toContain(badgeOf("copilot"));
+    }
+    expect(renderDecision("ask", copilot, { presentation: false, agents: several })).toContain(">In VS Code<");
+    expect(renderDecision("ask", { ...target, agent: "claude" }, { presentation: false, agents: several })).toContain(">In Claude<");
+    // The label follows the call even while only that agent was seen.
+    expect(renderDecision("ask", { ...target, agent: "claude" }, { presentation: false, agents: ["claude"] })).toContain(">In Claude<");
+    expect(renderDecision("ask", { ...target, agent: "claude" }, { presentation: false, agents: ["claude"] })).not.toContain(badgeOf("claude"));
+    expect(renderDecision("ask", undefined, { presentation: false, agents: several })).toContain(">In app<");
+    expect(renderDecision("allow", undefined, { presentation: false, agents: several })).not.toContain(badgeOf("kiro"));
+    expect(decideInLabel(undefined)).toBe("In Kiro");
+
+    const view = { category: "unknown", detail: "rm -rf build", workspace: "shop", waitedMs: 12_000, position: 1, total: 3, agent: "claude" as const, surface: "cli" as const };
+    expect(renderRequest(view, 0, 4, false, true)).toContain(badgeOf("claude"));
+    expect(renderRequest(view, 1, 4, false, true)).not.toContain(badgeOf("claude"));
+    const single = renderRequest(view, 0, 1, false, true);
+    expect(single).toContain(badgeOf("claude"));
+    expect(single).toContain("waiting 12s · 1/3"); // the count leaves the badge's corner
+  });
+
+  it("let Needs you breathe once a second, and hold it lit without motion", () => {
+    const m = tileModel(base, { kind: "approval", since: 0, detail: "shell: rm -rf dist", category: "shell" }, 30_000, false);
+    const frames = Array.from({ length: 8 }, (_, i) => renderSessionTile(m, i * 125));
+    expect(new Set(frames).size).toBe(4); // in and out again: each opacity twice
+    expect(renderSessionTile(m, 0)).toBe(renderSessionTile(m, 1000));
+    expect(renderSessionTile(m, 0, false)).toBe(renderSessionTile(m, 375, false));
+    expect(renderSessionTile(m, 0, false)).toContain('stroke-opacity="0.90" stroke-width="10"');
+    // At its brightest the frame is fully white, so it shows on a Mini key.
+    expect(frames.some((f) => f.includes('stroke-opacity="1.00" stroke-width="10"'))).toBe(true);
+    // Under the text: the frame comes before the workspace name in the markup.
+    expect(frames[3]!.indexOf('stroke-width="10"')).toBeLessThan(frames[3]!.indexOf(">&lt;shop&gt;<"));
+    expect(renderSessionDial(m, 0, 1, 0)).not.toBe(renderSessionDial(m, 0, 1, 375));
+    expect(animates(m)).toBe(true);
+    expect(animates({ ...m, state: "done" })).toBe(false);
+    // No other state has the frame.
+    expect(renderSessionTile({ ...m, state: "working" }, 0)).not.toContain('stroke-width="10"');
+  });
+
+  it("say where Decide in handed the call", () => {
+    expect(renderFeedback("handed")).toContain(">In Kiro<");
+    expect(renderFeedback("handed", "", 1, "In Claude")).toContain(">In Claude<");
   });
 });
 

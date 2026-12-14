@@ -15,7 +15,7 @@ import {
   type ClientOptions,
   type UsageSnapshot,
 } from "../src/bridge/usage";
-import { formatCount, formatResetDate, renderToday, renderUsage, usageColor } from "../src/render/tiles";
+import { COLORS, formatCount, formatResetDate, renderToday, renderUsage, usageColor } from "../src/render/tiles";
 
 // What `_kiro/account/getUsage` returned for a Kiro Pro Max account (kiro-cli 3.0.0).
 const GET_USAGE = {
@@ -368,7 +368,8 @@ describe("usage tiles", () => {
   const now = new Date(2026, 10, 10, 15);
 
   it("colors by how much is used", () => {
-    expect([10, 69.9, 70, 89, 90, 120].map(usageColor)).toEqual(["#1a7f37", "#1a7f37", "#d29922", "#d29922", "#d1242f", "#d1242f"]);
+    const { green, amber, red } = COLORS;
+    expect([10, 69.9, 70, 89, 90, 120].map(usageColor)).toEqual([green, green, amber, amber, red, red]);
   });
 
   it("formats counts and reset dates", () => {

@@ -99,13 +99,16 @@ export class RequestKey extends SingletonAction<RequestSettings> {
       waitedMs: Date.now() - approval.createdAt,
       position: 1,
       total: pending.length,
+      ...(approval.agent ? { agent: approval.agent } : {}),
+      surface: this.bridge.approvalSurface(approval),
     };
     const presentation = this.bridge.settings.presentationMode;
+    const marks = this.bridge.agentsSeen().length > 1;
     for (const a of this.actions) {
       const key = this.keys.get(a.id);
       if (!a.isKey() || !key || this.flash.active(a.id)) continue;
       const { part, parts } = this.placeOf(a.id, key);
-      const image = svgDataUrl(renderRequest(view, part, parts, presentation));
+      const image = svgDataUrl(renderRequest(view, part, parts, presentation, marks));
       if (image === key.image) continue;
       key.image = image;
       await a.setImage(image);

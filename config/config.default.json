@@ -22,5 +22,7 @@
   "presentationMode": false,
   "ledger": { "storeRaw": false },
   "deck": { "autopilot": false, "models": [] },
-  "budget": { "warnPercent": 85 }
+  "budget": { "warnPercent": 85 },
+  "animations": true,
+  "agentIcons": { "kiro": "", "claude": "", "copilot": "" }
 }

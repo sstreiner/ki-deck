@@ -1,7 +1,7 @@
 // The activity report (src/bridge/report.ts): counts from the ledger, privacy, and the page.
 
 import { describe, expect, it } from "vitest";
-import { median, renderReport, summarize, type ReportDay } from "../src/bridge/report";
+import { median, renderReport, summarize, TONES, type ReportDay } from "../src/bridge/report";
 
 const line = (fields: Record<string, unknown>) => JSON.stringify({ ts: "2026-11-09T09:15:00.000Z", workspace: "shop", surface: "ide", ...fields });
 
@@ -76,5 +76,53 @@ describe("activity report", () => {
     const html = renderReport({ stats: summarize([{ date: "2026-11-10", text: "" }]), now: new Date(2026, 10, 10), presentation: false, version: "test" });
     expect(html).toContain("No activity in this period.");
     expect(html).toContain("No calls waited for the deck");
+  });
+});
+
+describe("activity report colors", () => {
+  it("draws bars like the deck's keys, each in the deck's color for the same thing", async () => {
+    const { AGENT_COLORS, COLORS, gradientStops } = await import("../src/render/palette");
+    const html = renderReport({ stats: summarize(DAYS), now: new Date(2026, 10, 10, 15), presentation: false, version: "test" });
+    // Each tone's gradient, as on a key of that color, defined once for the page.
+    for (const [tone, color] of Object.entries(TONES)) {
+      const [top, bottom] = gradientStops(color);
+      expect(html.match(new RegExp(`id="g-${tone}"`, "g")), tone).toHaveLength(1);
+      expect(html).toContain(`<linearGradient id="g-${tone}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/>`);
+    }
+    expect(TONES).toMatchObject({ work: COLORS.blue, kiro: AGENT_COLORS.kiro, claude: AGENT_COLORS.claude, copilot: AGENT_COLORS.copilot, deck: COLORS.teal, lockdown: COLORS.red, timeout: COLORS.amber });
+    // Agent time and prompts per hour in Working's blue.
+    expect(html).toMatch(/class="bar t-work"><title>Nov 10/);
+    expect(html).toMatch(/class="bar t-work"><title>9:00 to 10:00/);
+    // Where the turns ran in the agent's color, deck sessions in the deck's teal.
+    expect(html).toMatch(/Kiro IDE<\/span><span class="track"><span class="fill t-kiro"/);
+    expect(html).toMatch(/Deck sessions<\/span><span class="track"><span class="fill t-deck"/);
+    // Who answered: a person on the deck blue, a timeout amber.
+    expect(html).toMatch(/Stream Deck Mobile<\/span><span class="track"><span class="fill t-person"/);
+    expect(html).toMatch(/Nobody \(timed out\)<\/span><span class="track"><span class="fill t-timeout"/);
+    expect(html).toContain(`.good { background: ${COLORS.green}; color: ${COLORS.ink}; }`);
+    expect(html).toContain(`.bad { background: ${COLORS.red}; color: ${COLORS.white}; }`);
+    expect(html).toContain(`.ungated { background: ${COLORS.magenta}; color: ${COLORS.white}; }`);
+    expect(html).toContain('<span class="chip good">1 allowed</span>');
+    expect(html).toContain('<span class="chip bad">1 denied</span>');
+    expect(html).toContain('<span class="chip ungated">Ungated</span> 1 gated call ran without asking the deck.');
+    // The old GitHub palette is gone.
+    for (const old of ["#1f6feb", "#0f8577", "#1a7f37", "#d1242f", "#4493f8", "#2fb39c"]) expect(html).not.toContain(old);
+  });
+
+  it("splits where the turns ran per agent, from the ledger's agent field", () => {
+    const day: ReportDay = {
+      date: "2026-12-14",
+      text: [
+        line({ event: "Stop", session: "k", turnMs: 1000 }),
+        line({ event: "Stop", session: "c", agent: "claude", surface: "cli", turnMs: 1000 }),
+        line({ event: "Stop", session: "c", agent: "claude", surface: "cli", turnMs: 1000 }),
+        line({ event: "Stop", session: "p", agent: "copilot", surface: "ide", turnMs: 1000 }),
+      ].join("\n"),
+    };
+    expect(summarize([day]).surfaces).toEqual([
+      { name: "Claude Code in a terminal", turns: 2, tone: "claude" },
+      { name: "Kiro IDE", turns: 1, tone: "kiro" },
+      { name: "Copilot in VS Code", turns: 1, tone: "copilot" },
+    ]);
   });
 });

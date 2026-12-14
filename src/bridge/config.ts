@@ -32,6 +32,10 @@ export interface Config {
   budget: {
     warnPercent: number; // from this share of the cycle's credits, model keys mark models above 1x (0: off)
   };
+  /** The Working spinner turns and Needs you breathes; false holds both still (and redraws less). */
+  animations: boolean;
+  /** One-color SVG files that replace ki-deck's agent glyphs (src/render/agent-icons.ts); "" keeps its own. */
+  agentIcons: { kiro: string; claude: string; copilot: string };
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -49,6 +53,8 @@ export const DEFAULT_CONFIG: Config = {
   ledger: { storeRaw: false },
   deck: { autopilot: false, models: [] },
   budget: { warnPercent: 85 },
+  animations: true,
+  agentIcons: { kiro: "", claude: "", copilot: "" },
 };
 
 /** Recursively overlays `value` on `base`, keeping base types where the file has the wrong type. */

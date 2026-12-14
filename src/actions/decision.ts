@@ -9,7 +9,7 @@ import {
 } from "@elgato/streamdeck";
 import type { Bridge } from "../bridge";
 import type { Approval } from "../bridge/approvals";
-import { renderDecision, svgDataUrl, type DecisionKind, type DecisionTarget, type FeedbackKind } from "../render/tiles";
+import { decideInLabel, renderDecision, svgDataUrl, type DecisionKind, type DecisionTarget, type FeedbackKind } from "../render/tiles";
 import { Flash } from "./flash";
 
 /** Stream Deck Mobile (DeviceType.StreamDeckMobile). */
@@ -24,8 +24,8 @@ type Key = KeyAction<DecisionSettings>;
 
 const deviceName = (key: Key) => (key.device.type === MOBILE_DEVICE_TYPE ? "mobile" : `device-${key.device.type}`);
 
-/** What a press did: the feedback to show, and a line under it. */
-type Outcome = { kind: FeedbackKind; detail?: string };
+/** What a press did: the feedback to show, a line under it, and a word in place of the kind's own. */
+type Outcome = { kind: FeedbackKind; detail?: string; word?: string };
 
 /**
  * Shared behavior of the keys that answer the oldest waiting approval. A press acts at once,
@@ -74,19 +74,22 @@ abstract class DecisionKey extends SingletonAction<DecisionSettings> {
     const id = this.shown.get(ev.action.id) ?? this.bridge.targetApproval()?.id;
     const approval = id ? this.bridge.approvals.get(id) : undefined;
     const outcome = approval ? this.decide(approval, ev.payload.settings, ev.action) : undefined;
-    await this.flash.show(ev.action, outcome?.kind ?? "nope", outcome?.detail ?? (approval ? "not possible here" : "nothing waiting"));
+    await this.flash.show(ev.action, outcome?.kind ?? "nope", outcome?.detail ?? (approval ? "not possible here" : "nothing waiting"), outcome?.word);
   }
 
   private async renderAll(): Promise<void> {
     const pending = this.bridge.approvals.pending();
     const approval = pending[0];
     const presentation = this.bridge.settings.presentationMode;
+    const agents = this.bridge.agentsSeen();
     const target: DecisionTarget | undefined = approval && {
       category: approval.category,
       summary: approval.summary,
       workspace: approval.workspace,
       position: 1,
       total: pending.length,
+      ...(approval.agent ? { agent: approval.agent } : {}),
+      surface: this.bridge.approvalSurface(approval),
     };
     for (const a of this.actions) {
       if (!a.isKey() || this.flash.active(a.id)) continue;
@@ -94,7 +97,7 @@ abstract class DecisionKey extends SingletonAction<DecisionSettings> {
       this.shown.set(a.id, approval?.id);
       const kind = this.kind(settings);
       const reason = kind === "reason" ? this.bridge.settings.denyReasons[settings.reasonIndex ?? -1] : undefined;
-      const image = svgDataUrl(renderDecision(kind, target, { reason, presentation }));
+      const image = svgDataUrl(renderDecision(kind, target, { reason, presentation, agents }));
       if (this.images.get(a.id) === image) continue;
       this.images.set(a.id, image);
       await a.setImage(image);
@@ -132,7 +135,7 @@ export class DenyKey extends DecisionKey {
   }
 }
 
-/** Hands the oldest waiting call to Kiro's own prompt and brings its window forward. */
+/** Hands the oldest waiting call to its agent's own prompt (Kiro's, Claude Code's, VS Code's) and brings its window forward. */
 @action({ UUID: "net.streiner.ki-deck.decide-in-kiro" })
 export class DecideInKiroKey extends DecisionKey {
   protected kind(): DecisionKind {
@@ -141,6 +144,6 @@ export class DecideInKiroKey extends DecisionKey {
 
   protected decide(approval: Approval, _settings: DecisionSettings, key: Key): Outcome | undefined {
     if (approval.source === "deck") return { kind: "nope", detail: "deck session: use Allow or Deny" };
-    return this.bridge.decide(approval.id, "ask", { by: deviceName(key) }) ? { kind: "handed" } : undefined;
+    return this.bridge.decide(approval.id, "ask", { by: deviceName(key) }) ? { kind: "handed", word: decideInLabel(approval.agent) } : undefined;
   }
 }

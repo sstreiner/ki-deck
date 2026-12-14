@@ -24,7 +24,8 @@ export class Flash {
     return this.until.has(actionId);
   }
 
-  async show(action: AnyKey, kind: FeedbackKind, detail = ""): Promise<void> {
+  /** `word` replaces the kind's own word (see renderFeedback). */
+  async show(action: AnyKey, kind: FeedbackKind, detail = "", word?: string): Promise<void> {
     clearTimeout(this.until.get(action.id));
     this.until.set(
       action.id,
@@ -33,9 +34,9 @@ export class Flash {
         this.restore(action.id);
       }, FLASH_MS),
     );
-    await action.setImage(svgDataUrl(renderFeedback(kind, detail, 0.72)));
+    await action.setImage(svgDataUrl(renderFeedback(kind, detail, 0.72, word)));
     setTimeout(() => {
-      if (this.active(action.id)) void action.setImage(svgDataUrl(renderFeedback(kind, detail, 1)));
+      if (this.active(action.id)) void action.setImage(svgDataUrl(renderFeedback(kind, detail, 1, word)));
     }, POP_MS).unref();
   }
 }

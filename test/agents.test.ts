@@ -25,6 +25,8 @@ const bridge = new Bridge({
 
 beforeAll(async () => {
   mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 });
+  // kd-hook's markers from before this start: Copilot called the hooks; the others are no agent's.
+  for (const marker of ["seen-copilot-ide", "seen-cursor-ide", "seen-claude-deck", "seen-other"]) writeFileSync(join(home, "run", marker), "");
   writeFileSync(paths.config, JSON.stringify({ notifications: { quietHours: "" } }));
   await bridge.start();
 });
@@ -93,6 +95,13 @@ describe("parseAgent", () => {
   });
 });
 
+describe("agents seen", () => {
+  it("start with the agents whose kd-hook markers are there", async () => {
+    expect(bridge.agentsSeen()).toEqual(["copilot"]);
+    expect(await getJson("/v1/health")).toMatchObject({ agents: ["copilot"] });
+  });
+});
+
 describe("sessions carry their agent", () => {
   it("takes the agent from X-KD-Agent and writes it to the ledger", async () => {
     const id = "6f0b6c8e-claude-1";
@@ -146,5 +155,27 @@ describe("sessions carry their agent", () => {
     expect((await gated).status).toBe(200);
     await vi.waitFor(() => expect(ledgerLines(id).find((l) => l.event === "Decision")).toBeDefined());
     expect(ledgerLines(id).find((l) => l.event === "Decision")).toMatchObject({ agent: "claude", decision: "allow", by: "test" });
+  });
+});
+
+describe("agents seen, with sessions", () => {
+  it("add the agent of every session, and keep it after the session leaves", async () => {
+    expect(bridge.agentsSeen()).toEqual(["kiro", "claude", "copilot"]);
+    // Only marker-less agents here: a fresh home with one Claude session that then leaves.
+    const other = mkdtempSync(join(tmpdir(), "sdk-agents-seen-"));
+    const solo = new Bridge({ version: "test", logger: silentLogger, paths: bridgePaths(other), bins: {}, isAlive: () => true, platform: "darwin" });
+    try {
+      await solo.start();
+      expect(solo.agentsSeen()).toEqual([]);
+      const start = { hook_event_name: "SessionStart", session_id: "6f0b6c8e-solo", cwd: "/Users/me/shop" };
+      solo.registry.ingest(start, { surface: "ide", agent: "claude", bundle: "", term: "", termSession: "", tmuxPane: "", tty: "" }, Date.now());
+      expect(solo.agentsSeen()).toEqual(["claude"]);
+      expect(solo.clear("6f0b6c8e-solo")).toBe("dismissed");
+      expect(solo.registry.get("6f0b6c8e-solo")).toBeUndefined();
+      expect(solo.agentsSeen()).toEqual(["claude"]);
+    } finally {
+      await solo.stop();
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 });

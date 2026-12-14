@@ -13,7 +13,7 @@ import {
 import type { Bridge, ClearResult } from "../bridge";
 import { shortModelName } from "../bridge/deck";
 import type { Session } from "../bridge/sessions";
-import { renderSessionDial, renderSessionTile, SPINNER_FRAME_MS, svgDataUrl, tileModel, type FeedbackKind, type TileModel } from "../render/tiles";
+import { animates, renderSessionDial, renderSessionTile, SPINNER_FRAME_MS, svgDataUrl, tileModel, type FeedbackKind, type TileModel } from "../render/tiles";
 import { Flash } from "./flash";
 import { PressTracker } from "./press";
 
@@ -70,9 +70,9 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
   }
 
   /**
-   * Keeps timers and the Working spinner current: a redraw on every spinner frame while a
-   * session works, else once a second. Each lands just after a frame or second boundary, so the
-   * spinner steps evenly. An image is only sent when it changed.
+   * Keeps timers, the Working spinner and the Needs you frame current: a redraw on every spinner
+   * frame while a key shows one of them (and `animations` is on), else once a second. Each lands
+   * just after a frame or second boundary, so they step evenly. An image is only sent when it changed.
    */
   private tick(): void {
     void this.renderAll().then(() => {
@@ -161,10 +161,11 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
     return automatic.findIndex(([otherId]) => otherId === id);
   }
 
-  private model(session: Session, now: number): TileModel {
+  /** `marks`: more than one agent was seen, so the key shows whose session it is. */
+  private model(session: Session, now: number, marks: boolean): TileModel {
     const deck = session.surface === "deck" ? this.bridge.deck.get(session.id) : undefined;
     const info = deck && { model: deck.model && shortModelName(deck.model.name), credits: deck.lastTurnCredits, context: deck.contextPercent };
-    return tileModel(session, this.bridge.attention(session), now, this.bridge.settings.presentationMode, info);
+    return tileModel(session, this.bridge.attention(session), now, this.bridge.settings.presentationMode, info, marks);
   }
 
   /**
@@ -190,6 +191,8 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
   private async draw(): Promise<void> {
     const now = Date.now();
     const count = this.bridge.registry.all().length;
+    const marks = this.bridge.agentsSeen().length > 1;
+    const motion = this.bridge.settings.animations;
     let animating = false;
     for (const a of this.actions) {
       const key = this.keys.get(a.id);
@@ -197,15 +200,15 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
       if (key.dial) key.index = Math.min(key.index, Math.max(0, count - 1));
       const session = this.bridge.sessionAt(this.slotOf(a.id, key));
       key.sessionId = session?.id;
-      const model = session && this.model(session, now);
-      if (model?.state === "working") animating = true;
+      const model = session && this.model(session, now, marks);
+      if (motion && animates(model)) animating = true;
       if (a.isDial()) {
-        const image = svgDataUrl(renderSessionDial(model, key.index, count, now));
+        const image = svgDataUrl(renderSessionDial(model, key.index, count, now, motion));
         if (image === key.image) continue;
         key.image = image;
         await a.setFeedback({ canvas: image });
       } else if (a.isKey()) {
-        const image = svgDataUrl(renderSessionTile(model, now));
+        const image = svgDataUrl(renderSessionTile(model, now, motion));
         if (image === key.image) continue;
         key.image = image;
         await a.setImage(image);

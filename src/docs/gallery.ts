@@ -3,7 +3,7 @@
 // bundles this file and writes docs/handbook/img/*.svg (see scripts/make-handbook.mjs).
 
 import { DEFAULT_CONFIG } from "../bridge/config";
-import type { Session } from "../bridge/sessions";
+import type { Agent, Session } from "../bridge/sessions";
 import {
   renderAutonomy,
   renderDecision,
@@ -83,8 +83,16 @@ const sonnet = { name: "Claude Sonnet 5.5", rate: 1.3 };
 const haiku = { name: "Claude Haiku 5.5", rate: 0.06 };
 const at = new Date(NOW);
 
-const tile = (s: Session, attention = undefined as Parameters<typeof tileModel>[1], info?: Parameters<typeof tileModel>[4]) =>
-  renderSessionTile(tileModel(s, attention, NOW, false, info), NOW);
+const tile = (s: Session, attention = undefined as Parameters<typeof tileModel>[1], info?: Parameters<typeof tileModel>[4], marks = false) =>
+  renderSessionTile(tileModel(s, attention, NOW, false, info, marks), NOW);
+
+// The same deck once more than one agent was seen: every key that acts on a session shows whose it is.
+const SEVERAL: readonly Agent[] = ["kiro", "claude", "copilot"];
+const KIRO_IDE = { ...WORKING, id: "k" };
+const CLAUDE_CLI = session({ id: "c", agent: "claude", workspace: "docs", surface: "cli", state: "done", doneAt: minutes(4), lastTurnMs: 95_000, acknowledged: false });
+const COPILOT_IDE = { ...NEEDS, id: "p", agent: "copilot" as const };
+const copilotTarget = { ...target, agent: "copilot" as const, surface: "ide" as const };
+const claudeTarget = { ...target, workspace: "docs", agent: "claude" as const, surface: "cli" as const };
 
 export interface Picture {
   file: string;
@@ -103,7 +111,7 @@ export function keyGallery(): Record<string, Picture[]> {
   return {
     session: [
       keyPicture("session-working", "Working: the current tool, the turn's time and the context window in use", tile(WORKING)),
-      keyPicture("session-needs-you", "Needs you: a call waits for Allow or Deny", tile(NEEDS, approval)),
+      keyPicture("session-needs-you", "Needs you: a call waits for Allow or Deny, and the key's edge breathes", tile(NEEDS, approval)),
       keyPicture("session-done", "Done: the turn finished and you have not looked yet", tile(DONE)),
       keyPicture("session-deck", "A deck session after a turn: time and credits", tile(DECK, undefined, { credits: 0.42, context: 12 })),
       keyPicture("session-deck-idle", "An idle deck session shows its model", tile(DECK_IDLE, undefined, { model: "Opus 5.5" })),
@@ -129,6 +137,17 @@ export function keyGallery(): Record<string, Picture[]> {
     request: [0, 1, 2, 3].map((part) =>
       keyPicture(`request-${part + 1}`, part === 0 ? "The banner's first key" : `Part ${part + 1}`, renderRequest(request, part, 4, false)),
     ),
+    agents: [
+      keyPicture("session-kiro", "Kiro in its IDE window", tile(KIRO_IDE, undefined, undefined, true)),
+      keyPicture("session-copilot", "Copilot in VS Code needs you", tile(COPILOT_IDE, approval, undefined, true)),
+      keyPicture("session-claude", "Claude Code in a terminal is done", tile(CLAUDE_CLI, undefined, undefined, true)),
+      keyPicture("session-deck", "A deck session (Kiro)", tile(DECK_IDLE, undefined, { model: "Opus 5.5" }, true)),
+      keyPicture("allow", "Allow names the agent whose call it answers", renderDecision("allow", copilotTarget, { presentation: false, agents: SEVERAL })),
+      keyPicture("in-claude", "Decide in the agent's own app", renderDecision("ask", claudeTarget, { presentation: false, agents: SEVERAL })),
+      keyPicture("in-claude-pressed", "After the press", renderFeedback("handed", "", 1, "In Claude")),
+      keyPicture("in-app", "Decide in, with nothing waiting", renderDecision("ask", undefined, { presentation: false, agents: SEVERAL })),
+      keyPicture("request", "The banner's first key", renderRequest({ ...request, agent: "copilot", surface: "ide" }, 0, 4, false, true)),
+    ],
     safety: [
       keyPicture("lockdown-off", "Lockdown off", renderLockdown(false)),
       keyPicture("lockdown-on", "Lockdown on: shell, writes and MCP blocked everywhere", renderLockdown(true)),

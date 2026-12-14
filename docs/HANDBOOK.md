@@ -133,7 +133,7 @@ A Session key shows one Kiro session: its workspace, where it runs (IDE, CLI, or
 - **Press:** bring the session's window, terminal tab or tmux pane forward. In Kiro the window then shows that chat, or the integrated terminal kiro-cli runs in. The pressed IDE or deck session also becomes the target of Model, Effort and Autonomy (needs companion 0.5.0 for IDE controls). A deck session opens its transcript and is also the target of Stop and Prompt.
 - **Hold (half a second):** mark a finished turn as seen. Hold again to remove the key's session until it is active again (a deck session closes). A working session stays.
 - **CTX** in the top-left corner: how full the chat's context window is. The ring fills up as the conversation grows; when it is nearly full, Kiro will soon summarize (compact) the chat. Shown for Kiro IDE chats and deck sessions; kiro-cli does not report it.
-- While a session works, its spinner turns eight steps a second.
+- While a session works, its spinner turns eight steps a second. While it needs you, a white frame at the key's edge breathes once a second; nothing else moves at the edge, so a moving edge always means "act now". `animations: false` in `config.json` holds both still.
 
 Keys are ordered: sessions that need you first, then working ones, then the rest, newest turn first.
 
@@ -147,6 +147,17 @@ The **Inbox** counts sessions that wait on you, approvals first. Press it to jum
 On Stream Deck +, the **session dial** shows one session on the touch strip: rotate to pick another, push or tap to focus it, touch and hold to clear it.
 
 <img src="handbook/img/strips/dial-session.svg" width="220" alt="Session dial">
+
+### Several agents
+
+Once ki-deck has seen more than one agent (Kiro, Claude Code, Copilot), the IDE / CLI / DECK badge becomes the **agent badge**: the agent's glyph and an icon for where it runs (an app window, a terminal prompt, the deck's own grid) on the agent's color: violet with a ghost for Kiro, orange with a burst of rays for Claude Code, cyan with a cat in pilot goggles for Copilot. The same glyph sits large in the key's bottom-right corner, darker than the key under white text and lighter under dark text, so the text over it stays easy to read. The key's own color keeps meaning state, so a Copilot chat that needs you is red like a Kiro one. With one agent, the keys keep their IDE / CLI / DECK badge.
+
+The glyphs are ki-deck's own drawings. To use other ones, point `agentIcons` in `config.json` (section 9) at one-color SVG files of your own.
+
+| | | | |
+|---|---|---|---|
+| <img src="handbook/img/keys/agents/session-kiro.svg" width="110" alt="Kiro IDE session with the Ki mark"> | <img src="handbook/img/keys/agents/session-copilot.svg" width="110" alt="Copilot session with the Co mark"> | <img src="handbook/img/keys/agents/session-claude.svg" width="110" alt="Claude Code terminal session with the Cl mark"> | <img src="handbook/img/keys/agents/session-deck.svg" width="110" alt="Deck session with the Ki mark"> |
+| Kiro in its IDE window | Copilot in VS Code needs you | Claude Code in a terminal is done | A deck session (Kiro) |
 
 ## 4. Approving and denying
 
@@ -162,6 +173,13 @@ Allow, Deny and Decide in Kiro always act on the oldest waiting call and show it
 |---|---|---|---|---|
 | <img src="handbook/img/keys/decisions/allow.svg" width="110" alt="Allow"> | <img src="handbook/img/keys/decisions/deny.svg" width="110" alt="Deny"> | <img src="handbook/img/keys/decisions/reason.svg" width="110" alt="Deny with a reason"> | <img src="handbook/img/keys/decisions/in-kiro.svg" width="110" alt="Decide in Kiro"> | <img src="handbook/img/keys/decisions/allow-idle.svg" width="110" alt="Nothing waiting"> |
 | **Allow** | **Deny:** the agent is told not to retry | **Deny with a reason** the agent reads ("Find the root cause first") | **Decide in Kiro:** hand it to Kiro's prompt and bring the window forward | Nothing waiting |
+
+With more than one agent, these keys and the banner's first key show the agent badge of the call they answer (the decision keys the glyph behind too), so a Mini, which has no Session key on its main page, still says whose request it is. Decide-in names the agent's own app: "In Kiro", "In Claude", or "In VS Code" for Copilot, whose prompt is VS Code's; with nothing waiting it says "In app".
+
+| | | | | |
+|---|---|---|---|---|
+| <img src="handbook/img/keys/agents/allow.svg" width="110" alt="Allow with the Co mark"> | <img src="handbook/img/keys/agents/in-claude.svg" width="110" alt="Decide in Claude"> | <img src="handbook/img/keys/agents/in-claude-pressed.svg" width="110" alt="After the press: In Claude"> | <img src="handbook/img/keys/agents/in-app.svg" width="110" alt="In app, nothing waiting"> | <img src="handbook/img/keys/agents/request.svg" width="110" alt="Banner header with the Co mark"> |
+| Allow for a Copilot call | Decide in Claude | After the press | Nothing waiting | The banner's first key |
 
 The **request banner** shows the whole request across a row of keys, read left to right:
 
@@ -246,6 +264,8 @@ Settings live in `~/.ki-deck/config.json` (open it with `ki-deck config`); the p
 | `notifications.macos` | `true` | Notifications on the Mac; `false` turns them off (the deck and pushes to the phone keep working) |
 | `notifications.quietHours` | `"22:00-07:00"` | No macOS notifications in this window, except approvals |
 | `presentationMode` | `false` | Hide workspace names and commands on every key, for screen sharing |
+| `animations` | `true` | The Working spinner turns and Needs you breathes; `false` holds both still |
+| `agentIcons` | all `""` | A one-color SVG file per agent (`"claude": "~/icons/claude.svg"`) drawn instead of ki-deck's glyph; only its filled paths are used |
 | `idleExpiryHours` | `8` | Idle sessions leave the deck after this long |
 | `notifications.push` | `null` | Push notifications to your phone (below) |
 

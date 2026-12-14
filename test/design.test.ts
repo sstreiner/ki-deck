@@ -7,8 +7,15 @@ import { Flash, FLASH_MS } from "../src/actions/flash";
 import { compareVersions, newerInstalled } from "../src/companion/update";
 import { cellImage, controlImage, keyGallery, stripGallery } from "../src/docs/gallery";
 import {
+  AGENT_COLORS,
+  COLORS,
   formatContext,
+  gradientStops,
+  oklch,
+  TEXT_OPACITY,
+  luminance,
   RASTER_SCALE,
+  watermarkTone,
   renderEffortDial,
   renderFeedback,
   renderInfobar,
@@ -100,6 +107,120 @@ describe("key images", () => {
     expect(shade("#000000", 0.5)).toBe("#808080");
     expect(shade("#ffffff", -0.5)).toBe("#808080");
     expect(shade("#d1242f", 0)).toBe("#d1242f");
+  });
+});
+
+describe("contrast", () => {
+  // WCAG relative luminance and contrast ratio.
+  const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  const lum = (c: number[]) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const ratio = (a: number[], b: number[]) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  };
+  const mix = (fg: number[], bg: number[], o: number) => fg.map((v, i) => Math.round(v * o + bg[i]! * (1 - o)));
+  /** The key's color at `t` (0 top, 1 bottom) of its gradient, as canvas() draws it. */
+  const at = (hex: string, t: number) => {
+    const [top, bottom] = gradientStops(hex).map(rgb) as [number[], number[]];
+    return top.map((v, i) => Math.round(v + (bottom[i]! - v) * t));
+  };
+  const white = rgb(COLORS.white);
+  const ink = rgb(COLORS.ink);
+
+  it("keeps small text at 4.5:1 on every state color, also where it crosses an agent's glyph", () => {
+    const hex = (c: number[]) => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    const light = rgb(COLORS.mist); // idle and stale keys
+    for (const [color, fg] of [[COLORS.red, white], [COLORS.magenta, white], [COLORS.blue, white], [COLORS.amber, ink], [COLORS.green, ink], [COLORS.slate, light]] as const) {
+      const tone = watermarkTone(color, hex(fg));
+      // From the first line of a decision key's summary down to the bottom edge.
+      for (const t of [0.56, 0.64, 0.76, 0.92, 1]) {
+        const under = mix(rgb(tone.color), at(color, t), tone.opacity);
+        expect(ratio(fg, under), `${color} at ${t}, glyph ${tone.color} ${tone.opacity}`).toBeGreaterThanOrEqual(4.5);
+        // On a colored key the glyph is the text's opposite: it only raises the contrast.
+        if (color !== COLORS.slate) expect(ratio(fg, under)).toBeGreaterThan(ratio(fg, at(color, t)));
+      }
+      // The title and the state's word are bold and large: 3:1 at the lightest spot.
+      expect(ratio(fg, at(color, 0)), color).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("makes the glyph stand out more than the first version did (16 % white, 10 % ink)", () => {
+    const hex = (c: number[]) => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    for (const [color, fg, before] of [[COLORS.red, white, 0.16], [COLORS.blue, white, 0.16], [COLORS.amber, ink, 0.1], [COLORS.green, ink, 0.1]] as const) {
+      const tone = watermarkTone(color, hex(fg));
+      const key = at(color, 0.8);
+      const now = ratio(mix(rgb(tone.color), key, tone.opacity), key);
+      const then = ratio(mix(fg, key, before), key);
+      expect(now, color).toBeGreaterThan(then);
+    }
+  });
+
+  it("draws Done, Allow and Autopilot in dark text on the bright green", () => {
+    expect(luminance(COLORS.green)).toBeGreaterThan(0.35);
+    const done = renderSessionTile(tileModel({ ...s, state: "done", doneAt: 0, lastTurnMs: 1000 }, undefined, 0, false), 0);
+    expect(done).toContain(`fill="${COLORS.ink}" fill-opacity="1" text-anchor="start">shop<`);
+    expect(renderFeedback("allowed", "npm test")).toContain(`fill="${COLORS.ink}"`);
+    // The credits ring: the same neon green on the dark key, 3:1 and more as a graphic.
+    expect(ratio(rgb(COLORS.green), rgb(COLORS.night))).toBeGreaterThanOrEqual(3);
+  });
+
+  it("gives every agent badge a glyph at 3:1 or more on its color", () => {
+    expect(ratio(white, rgb(AGENT_COLORS.kiro))).toBeGreaterThanOrEqual(3);
+    expect(ratio(ink, rgb(AGENT_COLORS.claude))).toBeGreaterThanOrEqual(3);
+    expect(ratio(ink, rgb(AGENT_COLORS.copilot))).toBeGreaterThanOrEqual(3);
+    const svg = renderSessionTile(tileModel({ ...s, agent: "claude" }, undefined, 0, false, undefined, true));
+    expect(svg).toContain(`stop-color="${shade(AGENT_COLORS.claude, 0.14)}"`); // the badge's own gradient
+  });
+
+  it("keeps every line of a session key at 4.5:1 with its own opacity, top to bottom", () => {
+    // [line, how far down the key it sits (0..1), its opacity]
+    const lines = [["context", 0.15, TEXT_OPACITY.context], ["detail", 0.76, TEXT_OPACITY.detail], ["timer", 0.92, TEXT_OPACITY.timer], ["footer", 0.94, TEXT_OPACITY.footer]] as const;
+    for (const [color, fg] of [[COLORS.red, white], [COLORS.magenta, white], [COLORS.blue, white], [COLORS.amber, ink], [COLORS.green, ink], [COLORS.redDeep, white], [COLORS.amberDeep, white], [COLORS.blueDeep, white], [COLORS.slate, rgb(COLORS.mist)]] as const) {
+      for (const [name, t, o] of lines) {
+        const under = at(color, t);
+        expect(ratio(mix(fg, under, o), under), `${name} on ${color}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
+describe("palette", () => {
+  const hueGap = (a: string, b: string) => {
+    const d = Math.abs(oklch(a).h - oklch(b).h) % 360;
+    return Math.min(d, 360 - d);
+  };
+
+  it("gives every state and every agent a hue of its own, 25 degrees or more from the others", () => {
+    const hues: Array<[string, string]> = [
+      ["needs you", COLORS.red],
+      ["claude", AGENT_COLORS.claude],
+      ["needs you?", COLORS.amber],
+      ["done", COLORS.green],
+      ["deck", COLORS.teal],
+      ["copilot", AGENT_COLORS.copilot],
+      ["working", COLORS.blue],
+      ["kiro", AGENT_COLORS.kiro],
+      ["ungated", COLORS.magenta],
+    ];
+    for (const [i, [a, x]] of hues.entries()) {
+      for (const [b, y] of hues.slice(i + 1)) expect(hueGap(x, y), `${a} vs ${b}`).toBeGreaterThanOrEqual(25);
+    }
+  });
+
+  it("makes the keys with white text equally bright, and the light keys light enough for dark text", () => {
+    const l = [COLORS.red, COLORS.magenta, COLORS.blue].map((c) => oklch(c).l);
+    expect(Math.max(...l) - Math.min(...l)).toBeLessThan(0.01);
+    // Above OKLCH L 0.73 dark text reads better than white.
+    for (const c of [COLORS.green, COLORS.amber, AGENT_COLORS.claude, AGENT_COLORS.copilot]) expect(oklch(c).l, c).toBeGreaterThan(0.73);
+  });
+
+  it("keeps the deeper and softer steps on their color's hue", () => {
+    for (const [step, base] of [[COLORS.redDeep, COLORS.red], [COLORS.redSoft, COLORS.red], [COLORS.amberDeep, COLORS.amber], [COLORS.blueDeep, COLORS.blue]] as const) {
+      expect(hueGap(step, base), `${step} vs ${base}`).toBeLessThan(5);
+    }
   });
 });
 
