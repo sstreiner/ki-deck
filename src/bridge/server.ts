@@ -11,7 +11,7 @@ import { connect } from "node:net";
 import { dirname } from "node:path";
 import { bridgeProof, isPipe, newBridgeKey, NONCE_HEADER, PROOF_HEADER } from "./endpoint";
 import type { Logger } from "./logger";
-import type { HookEvent, HookMeta } from "./sessions";
+import { parseAgent, type HookEvent, type HookMeta } from "./sessions";
 
 export interface HookRequest {
   mode: "observe" | "gate";
@@ -256,7 +256,10 @@ function metaFrom(req: IncomingMessage): HookMeta {
     .filter((p) => /^\d{1,9}$/.test(p) && Number(p) > 1)
     .map(Number)
     .slice(0, 8);
+  // kd-hook's `--agent`; none (or one this bridge does not know) means Kiro.
+  const agent = parseAgent(header(req, "x-kd-agent"));
   return {
+    ...(agent ? { agent } : {}),
     surface: header(req, "x-kd-surface") === "ide" ? "ide" : "cli",
     bundle: header(req, "x-kd-bundle"),
     term: header(req, "x-kd-term"),

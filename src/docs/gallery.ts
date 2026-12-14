@@ -36,6 +36,7 @@ const minutes = (n: number) => NOW - n * 60_000;
 function session(fields: Partial<Session>): Session {
   return {
     id: "s",
+    agent: "kiro",
     cwd: "/Users/me/shop",
     workspace: "shop",
     surface: "ide",

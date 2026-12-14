@@ -167,6 +167,7 @@ export class Gates {
         summary: summarize(toolName, request.event.tool_input),
         detail: describe(toolName, request.event.tool_input),
         createdAt: now,
+        agent: s.agent,
       },
       {
         timeoutMs: Math.min(Math.max(gate.timeoutSeconds, 1) * 1000, MAX_GATE_WAIT_MS),

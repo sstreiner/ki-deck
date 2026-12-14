@@ -2,6 +2,7 @@
 // or Kiro stops waiting (kd-hook's connection closes). Oldest first.
 
 import { randomUUID } from "node:crypto";
+import type { Agent } from "./sessions";
 
 export type DecisionKind = "allow" | "deny" | "ask";
 
@@ -24,6 +25,8 @@ export interface Approval {
   createdAt: number;
   /** Where it comes from: a gate hook (undefined), a native IDE prompt, or a deck session. */
   source?: "companion" | "deck";
+  /** The agent of the session that asks; absent: Kiro (its companion and deck sessions are Kiro's). */
+  agent?: Agent;
 }
 
 export interface RequestOptions {

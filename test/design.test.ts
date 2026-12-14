@@ -28,6 +28,7 @@ import type { Session } from "../src/bridge/sessions";
 
 const s: Session = {
   id: "s",
+  agent: "kiro",
   cwd: "/x/shop",
   workspace: "shop",
   surface: "ide",

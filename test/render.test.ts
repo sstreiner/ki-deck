@@ -18,6 +18,7 @@ import {
 
 const base: Session = {
   id: "s1",
+  agent: "kiro",
   cwd: "/Users/me/<shop>",
   workspace: "<shop>",
   surface: "cli",

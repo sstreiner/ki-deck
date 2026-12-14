@@ -6,6 +6,7 @@ import type { Origin, Session } from "../src/bridge/sessions";
 function session(surface: Session["surface"], origin: Partial<Origin>, cwd = "/Users/me/shop"): Session {
   return {
     id: "s1",
+    agent: "kiro",
     cwd,
     workspace: "shop",
     surface,

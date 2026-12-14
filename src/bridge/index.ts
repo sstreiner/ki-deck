@@ -697,6 +697,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const iso = (t: number | undefined) => (t === undefined ? undefined : new Date(t).toISOString());
     return this.registry.all().map((s) => ({
       id: s.id,
+      agent: s.agent,
       workspace: s.workspace,
       cwd: s.cwd,
       surface: s.surface,

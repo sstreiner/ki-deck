@@ -7,6 +7,19 @@ import { categorize, summarize, type ToolCategory } from "./tools";
 
 /** Where a session runs. `deck`: a session the plugin itself started over ACP (src/bridge/deck.ts). */
 export type Surface = "ide" | "cli" | "deck";
+
+/**
+ * Which agent runs the session. kd-hook names it in the `X-KD-Agent` header (its `--agent` option);
+ * without one it is Kiro, which is what every hook file before Claude Code and Copilot support sent.
+ * Session IDs stay the agents' own: Kiro's are `sess_<uuid>`, Claude Code's and Copilot's are UUIDs.
+ */
+export type Agent = "kiro" | "claude" | "copilot";
+export const AGENTS: readonly Agent[] = ["kiro", "claude", "copilot"];
+
+/** The agent named in a header or a ledger line, or undefined for anything else. */
+export function parseAgent(value: unknown): Agent | undefined {
+  return typeof value === "string" && (AGENTS as readonly string[]).includes(value) ? (value as Agent) : undefined;
+}
 export type SessionState = "idle" | "working" | "done" | "stale";
 export type AttentionKind = "approval" | "ungated" | "may-need-you" | "done";
 
@@ -30,6 +43,8 @@ export interface Origin {
 
 export interface HookMeta extends Origin {
   surface: Surface;
+  /** Absent: Kiro (older kd-hooks, the companion, deck sessions). */
+  agent?: Agent;
 }
 
 /** Kiro hook payload (stdin JSON). Everything is untrusted input. */
@@ -67,6 +82,8 @@ export interface UngatedAlert {
 
 export interface Session {
   id: string;
+  /** Set by the session's first event and kept: one session never changes agents. */
+  agent: Agent;
   cwd: string;
   workspace: string;
   surface: Surface;
@@ -395,6 +412,7 @@ export class SessionRegistry {
   private create(id: string, meta: HookMeta, now: number): Session {
     const s: Session = {
       id,
+      agent: meta.agent ?? "kiro",
       cwd: "",
       workspace: "",
       surface: meta.surface,

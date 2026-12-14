@@ -5,13 +5,15 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import type { Approval, Decision } from "./approvals";
 import type { Logger } from "./logger";
-import type { HookMeta, Session, ToolCall } from "./sessions";
+import type { Agent, HookMeta, Session, ToolCall } from "./sessions";
 import { ledgerFile } from "./today";
 
 export interface LedgerEntry {
   ts: string;
   event: string; // a hook event name, "Decision" for an approval outcome, "Ungated" for a call that skipped its gate
   session: string;
+  /** Only for agents other than Kiro: a line without one is Kiro's, as every line written before Claude Code and Copilot support is. */
+  agent?: Agent;
   surface?: HookMeta["surface"];
   workspace: string;
   tool?: string;
@@ -41,6 +43,7 @@ export class Ledger {
       ts: now.toISOString(),
       event,
       session: s.id,
+      ...agentField(s.agent),
       surface: s.surface,
       workspace: s.workspace,
       ...(tool ? { tool: tool.name, category: tool.category, input: tool.key.split(":")[1] } : {}),
@@ -56,6 +59,7 @@ export class Ledger {
       ts: now.toISOString(),
       event: "Ungated",
       session: s.id,
+      ...agentField(s.agent),
       surface: s.surface,
       workspace: s.workspace,
       tool: call.name,
@@ -71,6 +75,7 @@ export class Ledger {
       ts: now.toISOString(),
       event: "Decision",
       session: approval.sessionId,
+      ...agentField(approval.agent),
       workspace: approval.workspace,
       tool: approval.toolName,
       category: approval.category,
@@ -91,4 +96,9 @@ export class Ledger {
       this.warned = true;
     }
   }
+}
+
+/** Kiro's lines stay as they were; other agents add their name. */
+function agentField(agent: Agent | undefined): { agent?: Agent } {
+  return agent && agent !== "kiro" ? { agent } : {};
 }
