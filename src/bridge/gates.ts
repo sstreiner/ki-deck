@@ -9,14 +9,18 @@ import type { Ledger } from "./ledger";
 import type { Logger } from "./logger";
 import type { Notifier } from "./notify";
 import type { HookRequest, Reply } from "./server";
-import type { SessionRegistry } from "./sessions";
+import type { Agent, SessionRegistry } from "./sessions";
 import { describe, GATE_CATEGORIES, gateCategory, isGateCategory, readsOnly, summarize, type GateCategory } from "./tools";
 
 export const LOCKDOWN_REASON =
   "Blocked by Stream Deck lockdown. Stop, tell the user, and do not retry until they lift it.";
 export const DENY_REASON = "The user denied this on Stream Deck. Do not retry the same call; ask the user or try another approach.";
-export const DECIDE_IN_KIRO_REASON = "The user chose to decide in Kiro.";
-const GATE_OFF_REASON = "The Stream Deck gate for this was turned off. Decide in Kiro.";
+/** The app whose own prompt "decide in the app" hands a call to. */
+export function appName(agent: Agent | undefined): string {
+  return agent === "claude" ? "Claude Code" : agent === "copilot" ? "Copilot" : "Kiro";
+}
+const decideInAppReason = (agent: Agent | undefined) => `The user chose to decide in ${appName(agent)}.`;
+const gateOffReason = (agent: Agent | undefined) => `The Stream Deck gate for this was turned off. Decide in ${appName(agent)}.`;
 /** kd-hook waits 590 s for an answer; answer a little earlier so the reply always arrives. */
 const MAX_GATE_WAIT_MS = 585_000;
 
@@ -38,7 +42,7 @@ export interface GatesDeps {
   changed: () => void;
   /** Stops every running deck turn (lockdown). */
   cancelDeckTurns: () => number;
-  /** Brings a session forward (Decide in Kiro). */
+  /** Brings a session forward (decide in the app). */
   focus: (sessionId: string) => Promise<boolean>;
 }
 
@@ -85,7 +89,7 @@ export class Gates {
     }
     if (kind === "ask") {
       if (approval.source === "deck") return false; // a deck session has no Kiro prompt to hand it to
-      const settled = approvals.settle(id, { kind, reason: DECIDE_IN_KIRO_REASON, by: options.by });
+      const settled = approvals.settle(id, { kind, reason: decideInAppReason(approval.agent), by: options.by });
       if (settled) void this.deps.focus(approval.sessionId);
       return settled;
     }
@@ -149,7 +153,7 @@ export class Gates {
     const sessionId = typeof request.event.session_id === "string" ? request.event.session_id : "";
     // kd-hook's observer normally reported this PreToolUse a moment ago; if it was lost, use this one.
     const s = (sessionId && registry.get(sessionId)) || registry.ingest(request.event, request.meta, now, "gate");
-    if (!s) return askReply("Stream Deck could not identify the session. Decide in Kiro.");
+    if (!s) return askReply(`Stream Deck could not identify the session. Decide in ${appName(request.meta.agent)}.`);
     const toolName = typeof request.event.tool_name === "string" ? request.event.tool_name : "tool";
     registry.markGated(s.id, toolName, request.event.tool_input);
     if (this.lockdownCached) return { status: 403, body: LOCKDOWN_REASON };
@@ -174,7 +178,7 @@ export class Gates {
         onTimeout: () =>
           gate.onTimeout === "deny"
             ? { kind: "deny", reason: "Nobody answered on Stream Deck in time, so this was denied.", by: "timeout" }
-            : { kind: "ask", reason: "Nobody answered on Stream Deck in time. Decide in Kiro.", by: "timeout" },
+            : { kind: "ask", reason: `Nobody answered on Stream Deck in time. Decide in ${appName(s.agent)}.`, by: "timeout" },
         signal: request.signal,
       },
     );
@@ -185,7 +189,7 @@ export class Gates {
       this.deps.changed();
       return { status: 403, body: outcome.reason ?? DENY_REASON };
     }
-    return askReply(outcome.reason ?? DECIDE_IN_KIRO_REASON);
+    return askReply(outcome.reason ?? decideInAppReason(s.agent));
   }
 
   /** Every approval that starts waiting or gets settled, from any source. */
@@ -214,10 +218,12 @@ export class Gates {
     const on = [...next].filter((c) => !this.gatedCached.has(c));
     if (off.length === 0 && on.length === 0) return;
     this.gatedCached = next;
-    for (const category of off) {
+    // Tools kd-hook's lists do not know wait while any gate is on: the last one going off lets them go.
+    const released = next.size === 0 ? [...off, "unknown"] : off;
+    for (const category of released) {
       // Gates never front deck sessions, so their requests stay.
       for (const a of this.deps.approvals.pending().filter((x) => x.category === category && x.source !== "deck")) {
-        this.deps.approvals.settle(a.id, { kind: "ask", reason: GATE_OFF_REASON, by: "gate-off" });
+        this.deps.approvals.settle(a.id, { kind: "ask", reason: gateOffReason(a.agent), by: "gate-off" });
       }
     }
     this.deps.log.info(`gates: ${[...next].join(", ") || "none"}`);

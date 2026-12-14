@@ -1,7 +1,12 @@
-// kd-hook forwards one Kiro hook event (JSON on stdin) to the ki-deck bridge.
+// kd-hook forwards one agent hook event (JSON on stdin) to the ki-deck bridge.
 //
+//	kd-hook pretool            PreToolUse: reports the call and, when its category is gated, holds
+//	                           it for the deck (agents.go has the tool lists). The hook files of
+//	                           Claude Code and Copilot use it, and Kiro's since the combined hook.
 //	kd-hook observe            Report only. Prints nothing and always exits 0.
-//	kd-hook gate <category>    PreToolUse gate for shell, write or mcp.
+//	kd-hook gate <category>    PreToolUse gate for shell, write or mcp (Kiro hook files before the
+//	                           combined hook; kept so chats that loaded them keep working).
+//	... --agent kiro|claude|copilot   Whose hook format and rules (default kiro).
 //	kd-hook version            Prints the version (for `ki-deck doctor`).
 //	kd-hook endpoint           Prints the bridge address it talks to.
 //	kd-hook _idle              Windows: milliseconds since the last input (for the plugin).
@@ -9,15 +14,17 @@
 //
 // Gate decisions, in order:
 //  1. Lockdown file present          -> deny (works even when Stream Deck is not running)
-//  2. Category not gated             -> exit 0: Kiro decides exactly as it would without us
-//  3. Bridge allows or denies        -> exit 0, or exit 2 with the reason for the agent
-//  4. Bridge unreachable or timeout  -> "ask": Kiro shows its own approval prompt
+//  2. Category not gated             -> no decision: the agent decides exactly as it would without us
+//  3. Bridge allows or denies        -> allow, or deny with the reason for the agent
+//  4. Bridge unreachable or timeout  -> "ask": the agent shows its own approval prompt
 //
-// Never fails open: no path here allows more than Kiro's own permission rules do.
+// An allow from pretool approves the call (the agent does not ask again); from gate, Kiro's own
+// rules continue, as before the combined hook. Never fails open: "allow" comes only from a press
+// on the deck, and anything unclear asks.
 //
-// Kiro runs a tool call's hooks one after another and waits for each, so this program is on
-// the agent's critical path: a category that is not gated costs one file read, and nothing
-// starts another process.
+// Agents wait for their hooks, so this program is on the agent's critical path: it starts no
+// other process, an ungated call costs two file reads and one short report to the bridge, and
+// an old `gate` hook for a category that is not gated costs one file read.
 package main
 
 import (
@@ -80,17 +87,51 @@ func main() {
 		procs:    systemProcs(),
 		dial:     dial,
 	}
-	os.Exit(run(s))
+	os.Exit(safeRun(s))
 }
 
-// run returns the exit code Kiro sees.
-func run(s *sys) int {
-	mode, category := "observe", ""
-	if len(s.args) > 0 {
-		mode = s.args[0]
+// safeRun is run, except that a crash still answers: a crashing hook blocks the call in
+// Copilot, so a gate asks instead and an observer stays silent.
+func safeRun(s *sys) (code int) {
+	defer func() {
+		if recover() != nil {
+			agent, args := splitAgent(s.args)
+			code = 0
+			if len(args) > 0 && (args[0] == "pretool" || args[0] == "gate") {
+				code = answer(s.stdout, s.stderr, agent, decision{kind: "ask", reason: "kd-hook failed. Decide in " + appName(agent) + "."})
+			}
+		}
+	}()
+	return run(s)
+}
+
+// splitAgent takes `--agent <name>` (or `--agent=<name>`) out of the arguments.
+func splitAgent(args []string) (string, []string) {
+	agent := agentKiro
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--agent" && i+1 < len(args):
+			agent = parseAgent(args[i+1])
+			i++
+		case strings.HasPrefix(args[i], "--agent="):
+			agent = parseAgent(strings.TrimPrefix(args[i], "--agent="))
+		default:
+			rest = append(rest, args[i])
+		}
 	}
-	if len(s.args) > 1 {
-		category = s.args[1]
+	return agent, rest
+}
+
+// run returns the exit code the agent sees.
+func run(s *sys) int {
+	agent, args := splitAgent(s.args)
+	mode, category := "observe", ""
+	if len(args) > 0 {
+		mode = args[0]
+	}
+	if len(args) > 1 {
+		category = args[1]
 	}
 	base := s.getenv("KI_DECK_HOME")
 	if base == "" {
@@ -106,6 +147,10 @@ func run(s *sys) int {
 		return 0
 	case "_idle", "_dialog":
 		return helper(s, mode)
+	case "_tools":
+		return printTools(s)
+	case "pretool":
+		return pretool(s, agent, base)
 	case "observe":
 	case "gate":
 		// Gate checks first: a category that is not gated costs no connection at all.
@@ -126,22 +171,18 @@ func run(s *sys) int {
 
 	event, _ := io.ReadAll(io.LimitReader(s.stdin, maxEvent))
 	drain(s)
-	rules := s.originOS
-	if rules == "" {
-		rules = s.goos
+	o := s.origin(agent)
+	if o.foreign {
+		return 0 // another agent ran this hook file: not ours to report
 	}
-	o := resolveOrigin(rules, s.getenv, s.ppid, s.procs)
 	headers := o.headers(s.getenv)
-	headers = append([][2]string{{"X-KD-Mode", mode}, {"X-KD-Category", category}}, headers...)
+	headers = append([][2]string{{"X-KD-Mode", mode}, {"X-KD-Category", category}, {"X-KD-Agent", agent}}, headers...)
 	endpoint := endpointFor(base, s.goos)
 
 	if mode == "observe" {
-		// Marker so `ki-deck doctor` can prove Kiro calls the hooks on each surface.
-		if f, err := os.Create(filepath.Join(base, "run", "seen-"+o.surface)); err == nil {
-			f.Close()
-		}
+		markSeen(base, o)
 		post(s, endpoint, headers, event, observeTimeout)
-		return 0 // observers never influence Kiro
+		return 0 // observers never influence the agent
 	}
 
 	status, body := post(s, endpoint, headers, event, gateTimeout)
@@ -157,7 +198,85 @@ func run(s *sys) int {
 	}
 }
 
-// drain reads the event to EOF so Kiro never hits a broken pipe on large payloads.
+// pretool is the combined PreToolUse hook: one process reports the call and, when a gate or
+// lockdown covers it, holds it for the deck. Categories come from the agent's tool list
+// (agents.go): a tool known to be harmless always passes; a tool the list does not know is held
+// while any gate or lockdown is on, so a new tool cannot slip past them.
+func pretool(s *sys, agent, base string) int {
+	event, _ := io.ReadAll(io.LimitReader(s.stdin, maxEvent))
+	drain(s)
+	var ev struct {
+		ToolName  string          `json:"tool_name"`
+		ToolInput json.RawMessage `json:"tool_input"`
+	}
+	json.Unmarshal(event, &ev) // unreadable: an unknown tool, held while anything is gated
+	category := toolCategory(agent, ev.ToolName, ev.ToolInput)
+
+	o := s.origin(agent)
+	if o.foreign {
+		return 0
+	}
+	if category != catPass && exists(filepath.Join(base, "lockdown")) {
+		return answer(s.stdout, s.stderr, agent, decision{kind: "deny", reason: lockdownReason})
+	}
+	gated := readGated(filepath.Join(base, "gated"))
+	held := category != catPass && (gated[category] || (category == catUnknown && len(gated) > 0))
+	sent := ""
+	if held {
+		sent = category
+	}
+	headers := append([][2]string{{"X-KD-Mode", "pretool"}, {"X-KD-Category", sent}, {"X-KD-Agent", agent}}, o.headers(s.getenv)...)
+	endpoint := endpointFor(base, s.goos)
+	markSeen(base, o)
+	if !held {
+		post(s, endpoint, headers, event, observeTimeout)
+		return answer(s.stdout, s.stderr, agent, decision{kind: "none"})
+	}
+	status, body := post(s, endpoint, headers, event, gateTimeout)
+	return answer(s.stdout, s.stderr, agent, bridgeDecision(status, body, agent))
+}
+
+// origin resolves where the session runs, with the rules of this agent and of this OS.
+func (s *sys) origin(agent string) origin {
+	rules := s.originOS
+	if rules == "" {
+		rules = s.goos
+	}
+	return resolveAgentOrigin(rules, agent, s.getenv, s.ppid, s.procs)
+}
+
+// markSeen leaves a marker so `ki-deck doctor` can prove the agent calls the hooks on each surface.
+func markSeen(base string, o origin) {
+	if f, err := os.Create(filepath.Join(base, "run", "seen-"+o.surface)); err == nil {
+		f.Close()
+	}
+}
+
+// readGated reads the `gated` file the bridge and the CLI write: one category per line.
+func readGated(path string) map[string]bool {
+	gated := map[string]bool{}
+	data, err := readShared(path)
+	if err != nil {
+		return gated // no file: nothing is gated
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch c := strings.TrimSpace(line); c {
+		case catShell, catWrite, catMCP:
+			gated[c] = true
+		}
+	}
+	return gated
+}
+
+// printTools prints the tool lists as JSON, for the test that keeps the bridge's in step.
+func printTools(s *sys) int {
+	enc := json.NewEncoder(s.stdout)
+	enc.SetEscapeHTML(false)
+	enc.Encode(map[string]any{"kiro": kiroTools, "claude": claudeTools, "copilot": copilotTools, "readOnlyCommands": readOnlyCommands})
+	return 0
+}
+
+// drain reads the event to EOF so the agent never hits a broken pipe on large payloads.
 func drain(s *sys) {
 	io.Copy(io.Discard, s.stdin)
 }

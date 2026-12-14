@@ -19,7 +19,7 @@ import { DeckControl } from "./deck-control";
 import { desktopOS, openFile, type DesktopOS } from "./desktop";
 import { bridgeEndpoint, bridgeKeyFile } from "./endpoint";
 import { KIRO_BUNDLE, planFocus } from "./focus";
-import { Gates, type DecideOptions } from "./gates";
+import { appName, Gates, type DecideOptions } from "./gates";
 import { TTY } from "./paths";
 import { IdeSettings } from "./ide-settings";
 import { Ledger } from "./ledger";
@@ -327,8 +327,10 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     this.usageClient?.close();
     this.deck.stop();
     this.config.unwatch();
-    // Kiro shows its own prompt for anything still waiting.
-    this.approvals.settleAll({ kind: "ask", reason: "Stream Deck closed. Decide in Kiro.", by: "shutdown" });
+    // The agent shows its own prompt for anything still waiting.
+    for (const a of this.approvals.pending()) {
+      this.approvals.settle(a.id, { kind: "ask", reason: `Stream Deck closed. Decide in ${appName(a.agent)}.`, by: "shutdown" });
+    }
     this.pusher.stop();
     await this.server?.close();
   }
@@ -516,12 +518,22 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private onHook(request: HookRequest): Reply | Promise<Reply> {
     this.companionRoutes.hookArrived(request.event.session_id);
     if (request.mode === "gate") return this.gates.onGate(request);
+    if (request.mode === "pretool") {
+      // kd-hook's combined hook: the report and, with a category, the gate request in one.
+      const held = request.category !== "";
+      this.observe(request.event, request.meta, undefined, held);
+      return held ? this.gates.onGate(request) : { status: 204 };
+    }
     this.observe(request.event, request.meta);
     return { status: 204 };
   }
 
-  /** One lifecycle event, from a hook or from a deck session (`credits`: what its turn used). */
-  private observe(hookEvent: HookEvent, meta: HookMeta, credits?: number): void {
+  /**
+   * One lifecycle event, from a hook or from a deck session (`credits`: what its turn used).
+   * `held`: the combined hook says whether a gate request comes with this PreToolUse; without it,
+   * the bridge expects one from Kiro's separate gate hooks when the tool's gate is on.
+   */
+  private observe(hookEvent: HookEvent, meta: HookMeta, credits?: number, held?: boolean): void {
     const now = this.now();
     const event = typeof hookEvent.hook_event_name === "string" ? hookEvent.hook_event_name : "";
     const s = this.registry.ingest(hookEvent, meta, now);
@@ -529,7 +541,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       // A covered tool with its gate on (or lockdown on) must send a gate request before it runs.
       // Deck sessions run no hooks; the deck answers their permission requests itself.
       if (event === "PreToolUse" && s.lastTool && s.surface !== "deck") {
-        s.lastTool.expectGate = this.gates.expectsGate(s.lastTool.name);
+        s.lastTool.expectGate = held ?? this.gates.expectsGate(s.lastTool.name);
       }
       void this.ledger.record(event, s, this.settings.ledger.storeRaw, new Date(now), credits);
       // A finished turn spent credits: read them right after (the monitor never overlaps fetches).

@@ -21,7 +21,7 @@ export const GATE_CATEGORIES: readonly GateCategory[] = ["shell", "write", "mcp"
  * tagged only builtin and context, so the `write` matcher misses it. hooks/ki-deck.json gates it
  * with a hook of its own (matcher `^memory$`, `kd-hook gate write`); read from the code, not live.
  */
-const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
+export const GATE_COVERED: Readonly<Record<string, GateCategory>> = {
   execute_bash: "shell",
   execute_pwsh: "shell",
   control_bash_process: "shell",

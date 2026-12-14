@@ -32,6 +32,9 @@ type origin struct {
 	tty       string
 	bundle    string
 	ancestors []int // harness first, then its parent, and so on
+	// The hook file belongs to another agent than the one that ran it (Copilot runs a
+	// repository's Claude Code hooks too): kd-hook then decides nothing and reports nothing.
+	foreign bool
 }
 
 // resolveOrigin finds the agent harness and its terminal from the hook's parent.
@@ -97,6 +100,43 @@ func resolveOrigin(goos string, getenv func(string) string, ppid int, procs proc
 	return o
 }
 
+// resolveAgentOrigin is resolveOrigin with the rules of one agent. Kiro's are resolveOrigin's own.
+//
+//	Claude Code: the VS Code panel and the desktop app say so in CLAUDE_CODE_ENTRYPOINT; the
+//	  terminal (and a headless `claude -p`) is a CLI session. A harness named copilot* is Copilot
+//	  running a repository's Claude hooks: foreign.
+//	Copilot: VS Code's agent host runs `copilot-runtime`; anything else is the Copilot CLI.
+//
+// TERM_PROGRAM never decides: a VS Code started from a terminal passes it on to its panel.
+func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int, procs procTable) origin {
+	o := resolveOrigin(goos, getenv, ppid, procs)
+	if agent == agentKiro {
+		return o
+	}
+	harness := ""
+	if p, ok := procs.lookup(o.harness); ok {
+		harness = exeName(p.exe)
+	}
+	o.surface = "cli"
+	o.bundle = ""
+	if goos == "darwin" {
+		o.bundle = getenv("__CFBundleIdentifier")
+	}
+	switch agent {
+	case agentClaude:
+		o.foreign = strings.HasPrefix(harness, "copilot")
+		switch getenv("CLAUDE_CODE_ENTRYPOINT") {
+		case "claude-vscode", "claude-desktop":
+			o.surface = "ide"
+		}
+	case agentCopilot:
+		if harness == "copilot-runtime" {
+			o.surface = "ide"
+		}
+	}
+	return o
+}
+
 func (o origin) headers(getenv func(string) string) [][2]string {
 	termSession := getenv("ITERM_SESSION_ID")
 	if termSession == "" {
@@ -134,10 +174,11 @@ func exeName(exe string) string {
 	return strings.TrimSuffix(strings.ToLower(exe), ".exe")
 }
 
-// isShell: Kiro starts hooks through `sh -c` (POSIX) or `cmd.exe /d /s /c` (Windows).
+// isShell: Kiro starts hooks through `sh -c` (POSIX) or `cmd.exe /d /s /c` (Windows); Claude
+// Code on Windows through Git Bash or PowerShell (pwsh ends in "sh" too).
 func isShell(exe string) bool {
 	name := strings.TrimPrefix(exeName(exe), "-") // "-zsh": a login shell
-	return strings.HasSuffix(name, "sh") || name == "cmd"
+	return strings.HasSuffix(name, "sh") || name == "cmd" || name == "powershell"
 }
 
 // isKiroCliAgent: kiro-cli's detached agent lives in kiro-cli's own folder.

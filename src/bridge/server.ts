@@ -14,7 +14,12 @@ import type { Logger } from "./logger";
 import { parseAgent, type HookEvent, type HookMeta } from "./sessions";
 
 export interface HookRequest {
-  mode: "observe" | "gate";
+  /**
+   * `observe` reports, `gate` holds (Kiro's separate gate hooks), `pretool` both at once: kd-hook's
+   * combined PreToolUse hook reports the call, and holds it when it names a category.
+   */
+  mode: "observe" | "gate" | "pretool";
+  /** The gated category (shell, write, mcp, or unknown for a tool kd-hook's lists do not know); empty when nothing holds it. */
   category: string;
   meta: HookMeta;
   event: HookEvent;
@@ -189,7 +194,7 @@ async function handleHook(req: IncomingMessage, res: ServerResponse, handlers: H
   if (event === undefined) return;
   const signal = closeSignal(res);
   const reply = await handlers.hook({
-    mode: header(req, "x-kd-mode") === "gate" ? "gate" : "observe",
+    mode: hookMode(header(req, "x-kd-mode")),
     category: header(req, "x-kd-category"),
     meta: metaFrom(req),
     event: event as HookEvent,
@@ -247,6 +252,10 @@ function closeSignal(res: ServerResponse): AbortSignal {
     if (!res.writableEnded) disconnected.abort();
   });
   return disconnected.signal;
+}
+
+function hookMode(value: string): HookRequest["mode"] {
+  return value === "gate" || value === "pretool" ? value : "observe";
 }
 
 function metaFrom(req: IncomingMessage): HookMeta {
