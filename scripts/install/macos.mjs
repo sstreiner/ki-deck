@@ -63,6 +63,13 @@ export function macos(home, env, { probeTimeoutMs = 10_000 } = {}) {
       return launcher && existsSync(launcher) ? launcher : undefined;
     },
 
+    // VS Code's `code` command is the same launcher inside Visual Studio Code.app.
+    bundledCode() {
+      const app = findApp("Visual Studio Code");
+      const launcher = app && join(app, "Contents", "Resources", "app", "bin", "code");
+      return launcher && existsSync(launcher) ? launcher : undefined;
+    },
+
     pluginsDir: join(home, "Library", "Application Support", STREAM_DECK_BUNDLE, "Plugins"),
     // Homebrew's bin folders are on most developers' PATH and writable by them; Kiro links its own
     // `kiro` and `kiro-cli` commands there too.

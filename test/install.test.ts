@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { install, PATH_HINT_PREFIX, windowsHookFile, type Deps, type Platform, type RunOptions } from "../scripts/install/core.mjs";
+import { copilotHooks, install, PATH_HINT_PREFIX, windowsHookFile, type Deps, type Platform, type RunOptions } from "../scripts/install/core.mjs";
 import { macos } from "../scripts/install/macos.mjs";
 import { cmdArgument, spawnTarget } from "../scripts/install/spawn.mjs";
 import { KD_HOOK } from "./support/kd-hook";
@@ -89,6 +89,7 @@ function fixture({ repo = false, tools = ["kiro"], windows = false }: FixtureOpt
     checkSystem: () => (windows ? "Windows 11 Pro (10.0.26100)" : "macOS 26.0"),
     appVersion: (name) => (name === "Kiro" ? "1.4.154" : "7.6.1"),
     bundledKiro: () => undefined,
+    bundledCode: () => undefined,
     pluginsDir: join(root, "Plugins"),
     sharedBinDirs: [],
     shellProfile: "~/.zshrc",
@@ -225,6 +226,8 @@ describe.skipIf(process.platform === "win32")("install", () => {
     expect(f.output()).toContain("removed 4 leftovers of an interrupted install or update");
   });
 
+  it("leaves a log of what it printed and ran, and keeps the newest five", () => installLogTest(fixture()));
+
   it("changes nothing in a dry run", async () => {
     const f = fixture();
     expect(await install(["--dry-run", "--yes"], f.deps)).toBe(0);
@@ -285,6 +288,30 @@ describe.skipIf(process.platform === "win32")("install", () => {
     const f = fixture({ tools: [] });
     await install(["--yes"], f.deps);
     expect(f.ran.map((r) => r.args.at(-1))).toEqual(["doctor"]);
+    expect(f.output()).toContain("skipped (Kiro IDE not found");
+  });
+
+  it("installs the same companion into VS Code, built once, where it reads Copilot's limits", async () => {
+    const f = fixture({ repo: true, tools: ["kiro", "npm", "code"] });
+    const vsix = join(f.src, "extension", "ki-deck-companion-0.11.0.vsix");
+    write(vsix, "zip");
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    const commands = f.ran.map((r) => [r.cmd, ...r.args].join(" "));
+    expect(commands.filter((c) => c === "npm run companion")).toHaveLength(1);
+    const kiro = commands.indexOf(`${join(f.fakebin, "kiro")} --install-extension ${vsix} --force`);
+    const code = commands.indexOf(`${join(f.fakebin, "code")} --install-extension ${vsix} --force`);
+    expect(kiro).toBeGreaterThan(0);
+    expect(code).toBe(kiro + 1);
+    expect(f.output()).toContain("into VS Code too");
+    expect(f.output()).toContain("reload open VS Code windows");
+  });
+
+  it("installs the companion into VS Code alone, with Visual Studio Code.app's launcher, when Kiro is missing", async () => {
+    const f = fixture({ tools: [] });
+    const launcher = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code";
+    f.platform.bundledCode = () => launcher;
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(f.ran[0]).toMatchObject({ cmd: launcher, args: ["--install-extension", join(f.src, "extension", "ki-deck-companion-0.5.0.vsix"), "--force"] });
     expect(f.output()).toContain("skipped (Kiro IDE not found");
   });
 
@@ -533,10 +560,9 @@ describe.skipIf(process.platform === "win32")("Claude Code and Copilot hooks", (
     const file = copilotHooksOf(f.home);
     const kdHook = join(f.base, "bin", "kd-hook");
     expect(file.version).toBe(1);
-    expect(file.hooks.PreToolUse).toEqual([
-      { type: "command", bash: `"${kdHook}" pretool --agent copilot`, powershell: `& "${kdHook}" pretool --agent copilot`, timeoutSec: 600 },
-    ]);
-    expect(file.hooks.UserPromptSubmit[0].bash).toBe(`"${kdHook}" observe --agent copilot`);
+    // The Copilot runtime starts kd-hook directly; VS Code's Local harness runs the shell command.
+    expect(file.hooks.PreToolUse[0]).toEqual({ type: "command", exec: kdHook, args: ["pretool", "--agent", "copilot"], timeoutSec: 600 });
+    expect(file.hooks.UserPromptSubmit[1]).toMatchObject({ exec: kdHook, args: ["_skip"], bash: `"${kdHook}" observe --agent copilot` });
 
     // A changed file is backed up as copilot-ki-deck.json, apart from Kiro's ki-deck.json backups.
     writeFileSync(join(f.home, ".copilot", "hooks", "ki-deck.json"), "{}\n");
@@ -603,7 +629,8 @@ describe.skipIf(process.platform === "win32")("ki-deck uninstall", () => {
 
 describe.runIf(process.platform === "darwin")("install.mjs end to end", () => {
   it("runs from a package's setup folder with a bare environment, as the plugin starts it", () => {
-    const f = fixture({ tools: ["kiro"] });
+    // A fake code too: the real platform would find VS Code.app in /Applications.
+    const f = fixture({ tools: ["kiro", "code"] });
     for (const file of ["install.mjs", "install/core.mjs", "install/macos.mjs", "install/windows.mjs", "install/spawn.mjs"]) {
       mkdirSync(dirname(join(f.src, "scripts", file)), { recursive: true });
       copyFileSync(join(REPO, "scripts", file), join(f.src, "scripts", file));
@@ -640,6 +667,34 @@ describe("the hook file on Windows", () => {
   it("names it by its path for another ki-deck folder (KI_DECK_HOME)", () => {
     const hooks = JSON.parse(windowsHookFile(source, "D:\\Tools\\ki-deck", "C:\\Users\\Me")).hooks as Array<{ action: { command: string } }>;
     expect(hooks[0]!.action.command).toBe('"D:\\Tools\\ki-deck\\bin\\kd-hook.exe" observe');
+  });
+});
+
+describe("Copilot's hook file", () => {
+  type Entry = { type: string; exec?: string; args?: string[]; bash?: string; powershell?: string; timeoutSec: number };
+  const kdHook = "C:\\Users\\Me\\.ki-deck\\bin\\kd-hook.exe";
+  const file = JSON.parse(copilotHooks(kdHook)) as { version: number; hooks: Record<string, Entry[]> };
+  // Which entries each reader runs, as checked against VS Code 1.151 and its Copilot runtime:
+  // the runtime skips an entry with `exec` next to a shell command; the Local harness knows no `exec`.
+  const runtimeRuns = (e: Entry) => (e.exec ? !(e.bash || e.powershell) : Boolean(e.bash || e.powershell));
+  const localRuns = (e: Entry) => Boolean(e.bash || e.powershell);
+
+  it("gives each event exactly one entry for the Copilot runtime, which starts kd-hook without a shell", () => {
+    for (const [event, entries] of Object.entries(file.hooks)) {
+      const ran = entries.filter(runtimeRuns);
+      expect(ran, event).toHaveLength(1);
+      expect(ran[0]).toEqual({ type: "command", exec: kdHook, args: [event === "PreToolUse" ? "pretool" : "observe", "--agent", "copilot"], timeoutSec: event === "PreToolUse" ? 600 : 5 });
+    }
+  });
+
+  it("gives each event exactly one entry for VS Code's Local harness, whose exec does nothing", () => {
+    for (const [event, entries] of Object.entries(file.hooks)) {
+      const ran = entries.filter(localRuns);
+      expect(ran, event).toHaveLength(1);
+      const mode = event === "PreToolUse" ? "pretool" : "observe";
+      expect(ran[0]).toMatchObject({ exec: kdHook, args: ["_skip"], bash: `"${kdHook}" ${mode} --agent copilot`, powershell: `& "${kdHook}" ${mode} --agent copilot` });
+    }
+    expect(Object.keys(file.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd", "PreCompact"]);
   });
 });
 
@@ -691,6 +746,29 @@ describe.runIf(process.platform === "win32")("install on Windows", () => {
     expect(f.output()).not.toContain("terminal-notifier");
   });
 
+  it("installs the companion into VS Code with its own code.cmd when code is not on the PATH", async () => {
+    const f = fixture({ windows: true });
+    const codeCmd = join(f.root, "Microsoft VS Code", "bin", "code.cmd");
+    f.platform.bundledCode = () => codeCmd;
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    const vsix = join(f.src, "extension", "ki-deck-companion-0.5.0.vsix");
+    expect(f.ran.map((r) => [r.cmd, ...r.args])).toEqual([
+      [join(f.fakebin, "kiro"), "--install-extension", vsix, "--force"],
+      [codeCmd, "--install-extension", vsix, "--force"],
+      [process.execPath, join(f.base, "bin", "ki-deck.mjs"), "doctor"],
+    ]);
+    // Stream Deck's PATH may predate VS Code: Copilot's chats still get their hooks.
+    expect(existsSync(join(f.home, ".copilot", "hooks", "ki-deck.json"))).toBe(true);
+  });
+
+  it("installs Claude Code's hooks when only its VS Code extension is there, before it ever ran", async () => {
+    const f = fixture({ windows: true });
+    mkdirSync(join(f.home, ".vscode", "extensions", "anthropic.claude-code-2.1.347-win32-x64"), { recursive: true });
+    expect(await install(["--yes"], f.deps)).toBe(0);
+    expect(f.output()).toContain("Claude Code found (its extension in VS Code or Kiro)");
+    expect(existsSync(join(f.home, ".claude", "skills", "ki-deck", "hooks", "hooks.json"))).toBe(true);
+  });
+
   it("replaces a kd-hook.exe that is running (a gate waiting on the deck), and removes the old one later", async () => {
     const f = fixture({ windows: true });
     // The real kd-hook, waiting for its event on stdin, as a running program Windows cannot replace.
@@ -723,5 +801,36 @@ describe.runIf(process.platform === "win32")("install on Windows", () => {
     rmSync(join(f.fakebin, "go"));
     expect(await install(["--yes"], f.deps)).toBe(1);
     expect(f.errors.join("\n")).toContain("Go not found: it builds kd-hook");
+    // The failure is in the log too, for someone reading it on another machine.
+    const logs = readdirSync(join(f.base, "logs")).filter((n) => n.startsWith("install-"));
+    expect(readFileSync(join(f.base, "logs", logs[0]!), "utf8")).toContain("exit code 1");
   });
+
+  it("leaves a log of what it printed and ran, and keeps the newest five", () => installLogTest(fixture({ windows: true })));
 });
+
+/** The install log, on either OS. */
+async function installLogTest(f: ReturnType<typeof fixture>) {
+  const logs = join(f.base, "logs");
+  mkdirSync(logs, { recursive: true });
+  for (const day of ["01", "02", "03", "04", "05"]) writeFileSync(join(logs, `install-202601${day}-120000.log`), "older\n");
+  expect(await install(["--yes"], f.deps)).toBe(0);
+  const names = readdirSync(logs).filter((n) => n.startsWith("install-")).sort();
+  expect(names).toEqual(["install-20260102-120000.log", "install-20260103-120000.log", "install-20260104-120000.log", "install-20260105-120000.log", "install-20261112-093005.log"]);
+  const log = readFileSync(join(logs, "install-20261112-093005.log"), "utf8");
+  expect(log).toMatch(/^ki-deck install log\nstarted: {3}2026-11-12T/);
+  expect(log).toContain("exit code 0");
+  expect(log).toContain("arguments: --yes");
+  expect(log).toContain("==> Plan");
+  expect(log).toMatch(/\[ran\] .*kiro(\.cmd)? --install-extension .* -> ok/);
+  // What finding the agents was based on: in the log, not on the screen.
+  expect(log).toContain(`[log] PATH: ${f.deps.env.PATH}`);
+  expect(log).toContain(`[log] ${join(f.home, ".copilot")} missing; ${join(f.home, ".vscode")} missing`);
+  expect(f.output()).not.toContain("[log]");
+  expect(f.output()).toContain(`Install log: ${join(logs, "install-20261112-093005.log")}`);
+
+  // A dry run changes nothing, so it leaves no log either.
+  rmSync(logs, { recursive: true });
+  expect(await install(["--yes", "--dry-run"], f.deps)).toBe(0);
+  expect(existsSync(logs)).toBe(false);
+}

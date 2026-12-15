@@ -47,6 +47,7 @@ import { ledgerFile, localDate, Today } from "./today";
 import type { GateCategory } from "./tools";
 import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageState, type UsageTiming } from "./usage";
 import { ClaudeUsageClient, CopilotUsageClient } from "./agent-usage";
+import { TranscriptContext } from "./transcript-context";
 import { kiroLimits, limitsSummary, pickLimits, type AgentLimits, type LimitsState } from "./limits";
 import { parseGlyph, setAgentGlyphs, type Glyph } from "../render/agent-icons";
 
@@ -94,6 +95,11 @@ export interface BridgeOptions {
   deckAgent?: { command: string; args: string[] };
   /** Replaces ~/.kiro/sessions, for tests of IDE session metadata. */
   kiroSessionsDir?: string;
+  /** Replace ~/.claude and ~/.copilot, where the context ring of their chats is read, for tests. */
+  claudeDir?: string;
+  copilotDir?: string;
+  /** How long the context ring waits for a burst of tool events to settle, for tests. */
+  transcriptSettleMs?: number;
   /** Replaces the network call of push notifications, for tests. */
   fetch?: Fetch;
   /** Whose desktop commands to use (focus, notifications, opening files); tests pick one. */
@@ -117,6 +123,12 @@ type LimitAgent = Exclude<Agent, "kiro">;
 export type LimitChoice = Agent | "auto";
 /** Claude Code and Copilot start a program for each reading: at most one a minute. */
 const LIMITS_MIN_GAP_MS = 60_000;
+/**
+ * Claude Code's `/usage` asks Anthropic's usage endpoint, which answers 429 to frequent reads
+ * (seen 2026-12-15 with Claude Code 2.1.347 polling too; it then waits 300 s itself): at most one
+ * reading every 5 minutes, presses included.
+ */
+const CLAUDE_LIMITS_GAP_MS = 5 * 60_000;
 
 export class Bridge extends EventEmitter<{ changed: [] }> {
   readonly registry: SessionRegistry;
@@ -134,7 +146,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   readonly today: Today;
   readonly deck: DeckHost;
   readonly ideSettings: IdeSettings;
-  /** Companion extensions with their command stream open, one per Kiro window. */
+  /** Companion extensions with their command stream open, one per Kiro or VS Code window. */
   readonly companions = new Companions();
   /**
    * The plugin's connection to Stream Deck is up. The socket opens earlier, and a deep link sent
@@ -144,6 +156,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private usageClient?: UsageClient;
   /** Who answered the last successful usage fetch, for /v1/health. */
   private usageSource?: "deck" | "kiro" | "kiro-cli";
+  /** Reads Copilot's quota through a VS Code window or gh; says which answered last. */
+  private readonly copilotClient: CopilotUsageClient;
   readonly paths: BridgePaths;
   /** The desktop the bridge runs on (desktop.ts). */
   readonly os: DesktopOS;
@@ -158,6 +172,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private readonly gates: Gates;
   private readonly sessionSettings: SessionSettings;
   private readonly companionRoutes: CompanionRoutes;
+  /** The context ring of Claude Code's and Copilot's chats, from the logs their hooks name. */
+  private readonly transcripts: TranscriptContext;
   private readonly deckControl: DeckControl;
   private server?: BridgeServer;
   private timer?: NodeJS.Timeout;
@@ -191,6 +207,14 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     });
     this.notifier = new Notifier(() => this.settings, this.bins, this.run, () => new Date(this.now()), this.pusher, this.os);
     this.ideSettings = new IdeSettings(options.kiroSessionsDir ?? join(homedir(), ".kiro", "sessions"));
+    this.transcripts = new TranscriptContext({
+      ...(options.claudeDir ? { claudeDir: options.claudeDir } : {}),
+      ...(options.copilotDir ? { copilotDir: options.copilotDir } : {}),
+      ...(options.transcriptSettleMs !== undefined ? { settleMs: options.transcriptSettleMs } : {}),
+      report: (sessionId, percent) => {
+        if (this.registry.setContext(sessionId, percent)) this.changed();
+      },
+    });
     this.registry = new SessionRegistry({
       mayNeedYouMs: () => this.settings.attention.mayNeedYouSeconds * 1000,
       staleMs: () => this.settings.staleAfterMinutes * 60_000,
@@ -202,12 +226,14 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         this.mayNeedYouNotified.delete(s.id);
         this.sessionSettings.forget(s.id);
         this.companions.forgetSession(s.id);
+        this.transcripts.forget(s.id);
         this.log.info(`session ${s.id} (${s.surface}, ${s.workspace || "no workspace"}) removed: ${reason}`);
         // A deck session that leaves the deck (held, idle too long) is closed in kiro-cli too.
         if (reason !== "session-end" && this.deck.owns(s.id)) {
           this.deck.close(s.id).catch((err: Error) => this.log.warn(`deck: closing ${s.id} failed: ${err.message}`));
         }
       },
+      onAdd: (s, by) => this.log.info(`session ${s.id} (${s.agent}, ${s.surface}, ${s.workspace || "no workspace"}) added by ${by}`),
       onToolDone: (s, call, now) => this.onToolDone(s, call, now),
     });
     this.approvals = new ApprovalQueue((approval, decision) => this.gates.approvalChanged(approval, decision));
@@ -222,9 +248,17 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       "kiro",
     );
     const claude = new ClaudeUsageClient({ run: this.run, cwd: this.paths.base });
-    const copilot = new CopilotUsageClient({ run: this.run, account: () => this.settings.usage.copilotAccount });
+    const copilot = (this.copilotClient = new CopilotUsageClient({
+      run: this.run,
+      account: () => this.settings.usage.copilotAccount,
+      // VS Code asks the user only once the deck has a reason: a Copilot chat seen, or a key set to Copilot.
+      editor: () =>
+        this.companions.canReportCopilotUsage()
+          ? this.companions.requestCopilotUsage((result) => result, this.agentsSeen().includes("copilot") || this.limitWatchers.has("copilot"))
+          : undefined,
+    }));
     const limitMonitor = (agent: LimitAgent, fetch: () => Promise<AgentLimits>) =>
-      new UsageMonitor<AgentLimits>(options.fetchLimits?.[agent] ?? fetch, () => this.limitTiming(), working(agent), this.now, () => this.changed(), this.log, agent);
+      new UsageMonitor<AgentLimits>(options.fetchLimits?.[agent] ?? fetch, () => this.limitTiming(agent), working(agent), this.now, () => this.changed(), this.log, agent);
     this.limitMonitors = { claude: limitMonitor("claude", () => claude.fetch()), copilot: limitMonitor("copilot", () => copilot.fetch()) };
     this.deck = new DeckHost({
       command: () => options.deckAgent?.command ?? this.bins.kiroCli,
@@ -272,6 +306,9 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       companions: this.companions,
       sessionSettings: this.sessionSettings,
       lockdown,
+      // A VS Code window that can read Copilot's quota opened (or was just allowed to): read it
+      // now rather than at the next idle refresh, up to 10 minutes away.
+      copilotWindow: () => this.limitMonitors.copilot.nudge(0),
       now: this.now,
       log: this.log,
       changed,
@@ -293,10 +330,14 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     return { activeMs: Math.max(activeSeconds, 5) * 1000, idleMs: Math.max(refreshMinutes, 1) * 60_000 };
   }
 
-  /** Claude Code's and Copilot's: as Kiro's, but no more than once a minute, nudges included. */
-  limitTiming(): UsageTiming {
+  /**
+   * Claude Code's and Copilot's: as Kiro's, but no more than once a minute, nudges included;
+   * Claude Code's no more than once every 5 minutes, presses included.
+   */
+  limitTiming(agent: LimitAgent): UsageTiming {
     const { activeMs, idleMs } = this.usageTiming();
-    return { activeMs: Math.max(activeMs, LIMITS_MIN_GAP_MS), idleMs: Math.max(idleMs, LIMITS_MIN_GAP_MS), minGapMs: LIMITS_MIN_GAP_MS };
+    const gap = agent === "claude" ? CLAUDE_LIMITS_GAP_MS : LIMITS_MIN_GAP_MS;
+    return { activeMs: Math.max(activeMs, gap), idleMs: Math.max(idleMs, gap), minGapMs: gap, ...(agent === "claude" ? { floorMs: gap } : {}) };
   }
 
   private monitorOf(agent: Agent): UsageMonitor<unknown> {
@@ -357,7 +398,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
 
   /**
    * A press on a Usage key. On "auto": the next agent with a reading (in agent order), read again
-   * when that reading is over a minute old or the last try failed. With no other such agent, or
+   * when that reading is over a minute old (Claude Code's: 5 minutes) or the last try failed. With no other such agent, or
    * on a key set to one agent: read again; "failed" when the shown agent could not be read.
    */
   async pressLimits(choice: LimitChoice = "auto"): Promise<"next" | "refreshed" | "failed"> {
@@ -370,7 +411,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       this.changed();
       const s = this.limitsOf(next);
       const failed = s.error !== undefined && (s.errorAt ?? 0) >= (s.fetchedAt ?? 0);
-      if (failed || s.fetchedAt === undefined || this.now() - s.fetchedAt >= LIMITS_MIN_GAP_MS) void this.monitorOf(next).refresh();
+      const gap = next === "kiro" ? LIMITS_MIN_GAP_MS : (this.limitTiming(next).minGapMs ?? LIMITS_MIN_GAP_MS);
+      if (failed || s.fetchedAt === undefined || this.now() - s.fetchedAt >= gap) void this.monitorOf(next).refresh();
       return "next";
     }
     return (await this.refreshLimits(choice)) ? "refreshed" : "failed";
@@ -493,6 +535,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   async stop(): Promise<void> {
     clearInterval(this.timer);
     for (const agent of AGENTS) this.monitorOf(agent).stop();
+    this.transcripts.stop();
     this.usageClient?.close();
     this.deck.stop();
     this.config.unwatch();
@@ -593,7 +636,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
 
   /** Runs the focus plan (src/bridge/focus.ts): each way is tried until one fully succeeds. */
   private async raiseWindow(s: Session, transcript: string | undefined, link: boolean): Promise<boolean> {
-    const ideRoots = [...this.registry.all().filter((x) => x.surface === "ide" && x.cwd).map((x) => x.cwd), ...this.companions.list().flatMap((c) => c.folders)];
+    // Kiro windows' folders: a VS Code window's folder must not open a Kiro window.
+    const ideRoots = [...this.registry.all().filter((x) => x.surface === "ide" && x.cwd).map((x) => x.cwd), ...this.companions.listKiro().flatMap((c) => c.folders)];
     for (const attempt of planFocus(s, ideRoots, this.bins, transcript, this.os, link)) {
       let ok = true;
       for (const step of attempt) {
@@ -669,7 +713,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const file = join(dir, `kiro-report-${localDate(now)}.html`);
     await writeFile(file, html, { mode: 0o600 });
     if (options.open !== false) {
-      const step = openFile(file, this.os);
+      const step = openFile(file, this.os, this.bins.kdHook);
       const opened = await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
       if (!opened.ok) throw new Error(`could not open ${file}: ${opened.stderr.trim()}`);
     }
@@ -746,6 +790,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         s.lastTool.expectGate = held ?? this.gates.expectsGate(s.lastTool.name);
       }
       void this.ledger.record(event, s, this.settings.ledger.storeRaw, new Date(now), credits);
+      // Claude Code's and Copilot's chats report no context use: their logs have it.
+      if ((s.agent === "claude" || s.agent === "copilot") && s.surface !== "deck") this.transcripts.observe(s.agent, s.id, event, hookEvent);
       // A finished turn used some of its agent's limits: read them right after (a monitor never
       // overlaps fetches, and Claude Code's and Copilot's wait for their minute).
       if (event === "Stop") this.monitorOf(s.agent).nudge(TURN_END_USAGE_DELAY_MS);
@@ -941,10 +987,11 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       usageConnected: this.usageClient?.connected ?? false, // kiro-cli kept running between refreshes
       // Every agent's limit closest to full, when it was read, and the last error.
       limits: limitsSummary(AGENTS.map((a) => this.limitsOf(a))),
+      copilotSource: this.copilotClient.source, // "vscode" (a VS Code window's companion) or "gh"
       deckSessions: this.deck.size,
       deckConnected: this.deck.connected,
       // `host`, not `pid`: the CLI reads the bridge's own "pid" from this document.
-      companions: this.companions.list().map((c) => ({ host: c.pid, version: c.version })),
+      companions: this.companions.list().map((c) => ({ host: c.pid, version: c.version, ...(c.app ? { app: c.app } : {}) })),
       push: this.pusher.status(),
       // More than one: the keys show agent marks.
       agents: this.agentsSeen(),

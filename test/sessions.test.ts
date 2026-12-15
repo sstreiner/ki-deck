@@ -92,6 +92,22 @@ describe("SessionRegistry", () => {
     expect(removed).toEqual(["s1:session-end", "s2:idle-expired"]);
   });
 
+  it("reports a new session once, with what brought it (for the plugin log)", () => {
+    const added: string[] = [];
+    const r = new SessionRegistry({
+      mayNeedYouMs: () => 10_000,
+      staleMs: () => 600_000,
+      idleExpiryMs: () => 1_000,
+      isAlive: () => true,
+      onAdd: (s, by) => added.push(`${s.id}:${s.workspace}:${by}`),
+    });
+    r.ingest(ev("UserPromptSubmit"), meta, 0);
+    r.ingest(ev("Stop"), meta, 1);
+    r.touch("s2", meta, "/Users/me/app", 2);
+    r.touch("s2", meta, "/Users/me/app", 3);
+    expect(added).toEqual(["s1:shop:UserPromptSubmit", "s2:app:prompt"]);
+  });
+
   it("flags a long-pending shell call, but not a long read", () => {
     const r = registry();
     r.ingest(ev("PreToolUse", { tool_name: "read_file", tool_input: { path: "a" } }), meta, 0);

@@ -320,6 +320,34 @@ describe("UsageMonitor", () => {
     expect(await m.refresh()).toBe(true);
     expect(m.state.error).toBeUndefined();
   });
+
+  it("fetches nothing within the floor of the last fetch, presses included, and answers how that one went", async () => {
+    const floored = new UsageMonitor(
+      () => {
+        calls++;
+        return result();
+      },
+      () => ({ ...timing, floorMs: 5 * 60_000 }),
+      () => active,
+      () => clock,
+      () => changes++,
+      silentLogger,
+    );
+    expect(await floored.refresh()).toBe(true);
+    clock += 4 * 60_000;
+    expect(await floored.refresh()).toBe(true); // the last one succeeded
+    expect(calls).toBe(1);
+    clock += 60_000;
+    result = async () => {
+      throw new Error("Claude Code could not load the plan limits just now");
+    };
+    expect(await floored.refresh()).toBe(false);
+    expect(calls).toBe(2);
+    clock += 60_000;
+    expect(await floored.refresh()).toBe(false); // the last one failed, and it is not asked again yet
+    expect(calls).toBe(2);
+    expect(floored.state.snapshot).toEqual(snapshot); // the last reading stays on the key
+  });
 });
 
 describe("today", () => {

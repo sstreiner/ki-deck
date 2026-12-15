@@ -112,12 +112,17 @@ export class UsageKey extends SingletonAction<UsageSettings> {
     if ((await this.bridge.pressLimits(choiceOf(ev.payload.settings))) === "failed") await ev.action.showAlert();
   }
 
-  /** Writes the activity report and opens it in the default browser. */
+  /**
+   * Writes the activity report and opens it in the default browser. The key says so at once:
+   * the browser can take seconds to show it, and the press needs an answer before that.
+   */
   private async report(key: Parameters<Flash["show"]>[0]): Promise<void> {
+    const shown = this.flash.show(key, "opened", "report in the browser");
     try {
       await this.bridge.openReport();
-      await this.flash.show(key, "opened", "report in the browser");
+      await shown;
     } catch {
+      await shown;
       await this.flash.show(key, "nope", "report failed");
     }
   }
@@ -162,7 +167,7 @@ export class UsageKey extends SingletonAction<UsageSettings> {
 
   private usageView(choice: LimitChoice): UsageView {
     const s = this.bridge.shownLimits(choice);
-    const refreshMs = (s.agent === "kiro" ? this.bridge.usageTiming() : this.bridge.limitTiming()).idleMs;
+    const refreshMs = (s.agent === "kiro" ? this.bridge.usageTiming() : this.bridge.limitTiming(s.agent)).idleMs;
     return {
       agent: s.agent,
       badge: this.bridge.agentsSeen().length > 1,

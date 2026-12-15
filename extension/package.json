@@ -1,8 +1,8 @@
 {
   "name": "ki-deck-companion",
   "displayName": "ki-deck",
-  "description": "Lets ki-deck observe and control supported settings of Kiro IDE sessions from a Stream Deck.",
-  "version": "0.10.0",
+  "description": "Lets ki-deck observe and control supported settings of Kiro IDE sessions from a Stream Deck, and in VS Code read GitHub Copilot's limits for it.",
+  "version": "0.11.0",
   "publisher": "sstreiner",
   "author": "sstreiner",
   "private": true,
@@ -20,7 +20,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In an untrusted folder the companion only waits for trust. Kiro runs no hooks there, and keeps them off in a window trusted after it opened, so the companion then offers a reload."
+      "description": "In an untrusted Kiro folder the companion only waits for trust. Kiro runs no hooks there, and keeps them off in a window trusted after it opened, so the companion then offers a reload. In VS Code it reads no folder: it only reads Copilot's limits, after you allow it."
     },
     "virtualWorkspaces": false
   },

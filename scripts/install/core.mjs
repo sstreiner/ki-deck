@@ -104,28 +104,46 @@ export function claudePluginManifest(version) {
 /**
  * Copilot's hook file (~/.copilot/hooks/ki-deck.json, read by VS Code's Copilot chats and the
  * Copilot CLI). PascalCase events send what kd-hook and the bridge read: snake_case fields and
- * Claude Code's tool names (COPILOT.md section 11.1). Copilot runs `bash` on macOS and Linux and
- * `powershell` on Windows.
+ * Claude Code's tool names (COPILOT.md section 11.1).
+ *
+ * Two entries per event, because two programs read this file and neither accepts the other's form:
+ *  1. `exec` plus `args`: the Copilot runtime (VS Code's default "Copilot" harness and the Copilot
+ *     CLI) starts kd-hook directly. A shell command would start PowerShell on Windows for every
+ *     hook, about 0.5 s each, where kd-hook takes a few milliseconds. VS Code's older "Local"
+ *     harness knows no `exec` and skips this entry.
+ *  2. `bash` and `powershell`: for the Local harness, which an organization can still make the
+ *     default by policy (VS Code 1.142 and later) and which anyone can pick for a chat. The runtime
+ *     refuses an entry that has `exec` next to a shell command ("Specify either 'exec' ... or
+ *     'bash'/'powershell'/'command' (shell), but not both — hook will be skipped"), so it skips
+ *     this one and it never runs twice; its `exec` is a no-op (`kd-hook _skip`) in case a later
+ *     runtime starts it anyway. The price is one line per event in the runtime's log.
+ * Checked against VS Code 1.151 and its runtime 2.0.12. Drop the second entry when the Local
+ * harness is gone (announced for February 2027).
  * @param {string} kdHook absolute path of kd-hook
  */
 export function copilotHooks(kdHook) {
-  const hook = (/** @type {string} */ mode, timeoutSec = 5) => ({
-    type: "command",
-    bash: `"${kdHook}" ${mode} --agent copilot`,
-    powershell: `& "${kdHook}" ${mode} --agent copilot`,
-    timeoutSec,
-  });
+  const hook = (/** @type {string} */ mode, timeoutSec = 5) => [
+    { type: "command", exec: kdHook, args: [mode, "--agent", "copilot"], timeoutSec },
+    {
+      type: "command",
+      exec: kdHook,
+      args: ["_skip"],
+      bash: `"${kdHook}" ${mode} --agent copilot`,
+      powershell: `& "${kdHook}" ${mode} --agent copilot`,
+      timeoutSec,
+    },
+  ];
   const file = {
     version: 1,
     hooks: {
-      SessionStart: [hook("observe")],
-      UserPromptSubmit: [hook("observe")],
-      PreToolUse: [hook("pretool", 600)],
-      PostToolUse: [hook("observe")],
-      PostToolUseFailure: [hook("observe")],
-      Stop: [hook("observe")],
-      SessionEnd: [hook("observe")],
-      PreCompact: [hook("observe")],
+      SessionStart: hook("observe"),
+      UserPromptSubmit: hook("observe"),
+      PreToolUse: hook("pretool", 600),
+      PostToolUse: hook("observe"),
+      PostToolUseFailure: hook("observe"),
+      Stop: hook("observe"),
+      SessionEnd: hook("observe"),
+      PreCompact: hook("observe"),
     },
   };
   return `${JSON.stringify(file, null, 2)}\n`;
@@ -147,11 +165,13 @@ Next steps
      send one prompt, then run: ki-deck doctor. The same for Claude Code (a new session, or
      /reload-plugins in an open one) and Copilot (a new chat), when the installer found them.
   2. Reload open Kiro windows (Command Palette -> Developer: Reload Window) so the companion
-     extension loads; then the deck can answer Kiro's own IDE approval prompts.
+     extension loads; then the deck can answer Kiro's own IDE approval prompts. Reload open
+     VS Code windows too: there it reads Copilot's limits, once you allow it.
   3. Put the keys on your devices: ki-deck profiles (Stream Deck asks once per device), or drag
      the actions from the "ki-deck" category in the Stream Deck app.
   4. Stream Deck Mobile: device menu (top left) -> Add Mobile Device, scan the code with the app.
-  5. Gate approvals when you are ready: ki-deck gate shell on`;
+  5. Gate approvals when you are ready: ki-deck gate shell on
+Something does not work? Run ki-deck debug-report and send the file it writes.`;
 
 /**
  * @typedef {object} RunResult
@@ -183,6 +203,7 @@ Next steps
  * @property {() => string} checkSystem The OS and its version ("macOS 26.6.2"); throws when unsupported.
  * @property {(name: string) => string} appVersion The version of an installed app, "" when it is missing.
  * @property {() => string | undefined} bundledKiro Kiro IDE's own `kiro` launcher, for when the command is not on the PATH.
+ * @property {() => string | undefined} bundledCode VS Code's own `code` launcher, for when the command is not on the PATH.
  * @property {string} pluginsDir Stream Deck's plugin folder.
  * @property {string[]} sharedBinDirs Folders often on the PATH that the command may be linked into, after ~/.local/bin and ~/bin.
  * @property {string} shellProfile Where a PATH line goes, for the hint.
@@ -203,6 +224,7 @@ Next steps
  * @property {(question: string) => Promise<string>} ask
  * @property {(text: string) => void} out
  * @property {(text: string) => void} err
+ * @property {(text: string) => void} [log] For the install log only, not the screen (install() sets it).
  * @property {Runner} run
  * @property {Platform} platform
  * @property {() => Date} [now]
@@ -368,6 +390,15 @@ function isWritableDir(dir) {
   }
 }
 
+/** An editor's extension folder holds an extension (`<publisher>.<name>-<version>`). @param {string} dir @param {string} prefix */
+function hasExtension(dir, prefix) {
+  try {
+    return readdirSync(dir).some((name) => name.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}
+
 /** The most recently written .vsix in `dir`. @param {string} dir */
 function newestVsix(dir) {
   try {
@@ -448,25 +479,97 @@ function stamp(d) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+/** Install logs kept in ~/.ki-deck/logs (`ki-deck debug-report` includes the newest). */
+export const INSTALL_LOGS_KEPT = 5;
+
 /**
- * Runs the installer. Resolves to the exit code; never rejects.
+ * Runs the installer. Resolves to the exit code; never rejects. Each run that may change
+ * something leaves a log in ~/.ki-deck/logs: what it printed, and every command it ran with its
+ * result (on screen only when it streams its output), so a failed or partial install on
+ * someone else's machine can be read afterwards.
  * @param {string[]} argv
  * @param {Deps} deps
  * @returns {Promise<number>}
  */
 export async function install(argv, deps) {
+  const started = (deps.now ?? (() => new Date()))();
+  /** @type {string[]} */
+  const lines = [];
+  /** @type {Deps} */
+  const logged = {
+    ...deps,
+    out: (text) => {
+      lines.push(text);
+      deps.out(text);
+    },
+    err: (text) => {
+      lines.push(text);
+      deps.err(text);
+    },
+    log: (text) => lines.push(`  [log] ${text}`),
+    run: async (cmd, args, options) => {
+      const result = await deps.run(cmd, args, options);
+      const failed = result.ok ? "ok" : `failed${result.stderr.trim() ? `: ${result.stderr.trim().slice(0, 2000)}` : ""}`;
+      lines.push(`  [ran] ${[cmd, ...args].join(" ")} -> ${failed}`);
+      return result;
+    },
+  };
+  /** @type {Options | undefined} */
+  let options;
+  let code = 1;
   try {
-    const options = parseArgs(argv);
+    options = parseArgs(argv);
     if (options.help) {
       deps.out(USAGE);
       return 0;
     }
-    await new Installer(options, deps).run();
-    return 0;
+    await new Installer(options, logged).run();
+    code = 0;
   } catch (error) {
     if (error instanceof Fail && error.usage) deps.err(USAGE);
-    deps.err(`install: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    logged.err(`install: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (options && !options.dry) {
+    const file = writeInstallLog(deps, argv, started, lines, code);
+    if (file) deps.out(`\nInstall log: ${file}`);
+  }
+  return code;
+}
+
+/**
+ * Writes the log of one run and keeps the newest INSTALL_LOGS_KEPT. Returns the file, or
+ * undefined when it could not be written: a log never fails an install.
+ * @param {Deps} deps @param {string[]} argv @param {Date} started @param {string[]} lines @param {number} code
+ */
+function writeInstallLog(deps, argv, started, lines, code) {
+  try {
+    const dir = join(deps.env.KI_DECK_HOME || join(deps.home, ".ki-deck"), "logs");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, `install-${stamp(started)}.log`);
+    const packaged = readText(join(deps.root, "PACKAGED"));
+    let version = packaged;
+    if (!version) {
+      try {
+        version = JSON.parse(readFileSync(join(deps.root, "package.json"), "utf8")).version ?? "";
+      } catch {
+        // no version to name
+      }
+    }
+    const header = [
+      "ki-deck install log",
+      `started:   ${started.toISOString()}`,
+      `finished:  ${(deps.now ?? (() => new Date()))().toISOString()}, exit code ${code}`,
+      `installer: ${version || "unknown version"} (${packaged ? "package" : "repository"}: ${deps.root})`,
+      `system:    ${deps.platform.style}, Node.js ${deps.nodeVersion}, ${deps.interactive ? "in a terminal" : "without a terminal"}`,
+      `arguments: ${argv.join(" ") || "(none)"}`,
+      "",
+    ];
+    writeFileSync(file, `${[...header, ...lines].join("\n")}\n`, { mode: 0o600 });
+    const logs = readdirSync(dir).filter((n) => /^install-\d{8}-\d{6}\.log$/.test(n)).sort();
+    for (const old of logs.slice(0, Math.max(0, logs.length - INSTALL_LOGS_KEPT))) rmSync(join(dir, old), { force: true });
+    return file;
+  } catch {
+    return undefined;
   }
 }
 
@@ -496,6 +599,11 @@ class Installer {
   /** @param {string} text */
   say(text) {
     this.d.out(text);
+  }
+
+  /** For the install log only: what a decision was based on. @param {string} text */
+  note(text) {
+    this.d.log?.(text);
   }
 
   /** @param {string} text */
@@ -612,7 +720,7 @@ class Installer {
     else this.warn(`Stream Deck ${sd} is too old for the plugin (${STREAM_DECK_MIN} or later required).`);
     const kiroVersion = p.appVersion("Kiro");
     if (kiroVersion) this.say(`  Kiro IDE ${kiroVersion}`);
-    else this.warn(p.style === "windows" ? "Kiro IDE not found." : "Kiro IDE not found in /Applications or ~/Applications.");
+    else this.say(`  Kiro IDE not found${p.style === "windows" ? "" : " in /Applications or ~/Applications"} (only needed for Kiro's own chats)`);
     const kiroCli = which("kiro-cli", d.env.PATH);
     if (kiroCli) {
       const version = await d.run(kiroCli, ["--version"], { timeoutMs: 10_000 });
@@ -620,11 +728,24 @@ class Installer {
     } else {
       this.warn("kiro-cli not found (optional).");
     }
-    // The other agents: their hook files go in when they are on this machine.
-    const claudeFound = which("claude", d.env.PATH) !== undefined || existsSync(join(d.home, ".claude"));
-    const copilotFound = existsSync(this.copilotHome) || which("copilot", d.env.PATH) !== undefined || which("code", d.env.PATH) !== undefined;
-    if (claudeFound) this.say("  Claude Code found");
-    if (copilotFound) this.say("  GitHub Copilot found (VS Code or the Copilot CLI)");
+    // The other agents: their hook files go in when they are on this machine. Not only by the
+    // PATH: the plugin's setup runs with the PATH Stream Deck started with, which misses an
+    // editor installed since, and an extension that never ran has made no ~/.claude yet.
+    // The plugin offers the setup again when it sees an agent without hooks (src/bridge/setup.ts):
+    // whatever it looks for, this looks for too, or the offer would never go away.
+    const code = which("code", d.env.PATH) ?? p.bundledCode();
+    const claudeExtension = [join(d.home, ".vscode", "extensions"), join(d.home, ".kiro", "extensions")].some((dir) => hasExtension(dir, "anthropic.claude-code-"));
+    const claudeFound = which("claude", d.env.PATH) !== undefined || existsSync(join(d.home, ".claude")) || claudeExtension;
+    // Copilot comes with VS Code (built in, as in 1.151): ~/.vscode, which VS Code makes when it
+    // first starts, counts as Copilot.
+    const copilotFound = existsSync(this.copilotHome) || which("copilot", d.env.PATH) !== undefined || code !== undefined || existsSync(join(d.home, ".vscode"));
+    if (claudeFound) this.say(`  Claude Code found${claudeExtension ? " (its extension in VS Code or Kiro)" : ""}`);
+    if (copilotFound) this.say(`  GitHub Copilot found (${code !== undefined ? "VS Code" : "the Copilot CLI"})`);
+    // What that was based on, for the log: setup.exe runs this with Stream Deck's environment.
+    const there = (/** @type {string} */ path) => `${path} ${existsSync(path) ? "exists" : "missing"}`;
+    this.note(`PATH: ${d.env.PATH ?? "(not set)"}`);
+    this.note(`code: ${code ?? "not found"}; claude: ${which("claude", d.env.PATH) ?? "not on the PATH"}; copilot: ${which("copilot", d.env.PATH) ?? "not on the PATH"}`);
+    this.note([this.copilotHome, join(d.home, ".vscode"), join(d.home, ".claude")].map(there).join("; "));
 
     const pluginReady = !this.packaged && !o.skipPlugin && existsSync(join(d.root, "package.json")) && existsSync(this.pluginDir);
     if (pluginReady) {
@@ -635,8 +756,11 @@ class Installer {
 
     // The companion is built with the plugin (or ships prebuilt in a package) and installed with
     // Kiro's `kiro` command, or the launcher inside Kiro.app when the command is not installed.
+    // The same .vsix goes into VS Code with its `code` command: there it reads Copilot's limits.
     const kiro = which("kiro", d.env.PATH) ?? p.bundledKiro();
-    const companionReady = kiro !== undefined && ((pluginReady && existsSync(this.extDir)) || (this.packaged && newestVsix(this.extDir) !== undefined));
+    const vsixReady = (pluginReady && existsSync(this.extDir)) || (this.packaged && newestVsix(this.extDir) !== undefined);
+    const companionReady = kiro !== undefined && vsixReady;
+    const vscodeReady = code !== undefined && vsixReady;
 
     const windows = p.style === "windows";
     this.step("Plan");
@@ -649,7 +773,7 @@ class Installer {
     if (!this.packaged) this.say("    kd-hook is built from hooks/kd-hook with Go first");
     this.say(`  ${join(this.base, "config.json")} (only if it does not exist yet)`);
     if (o.gate) this.say(`  gated categories: ${o.gate.join(" ") || "none"}`);
-    else this.say("  gated categories: unchanged (none on a fresh install, so Kiro prompts exactly as before)");
+    else this.say("  gated categories: unchanged (none on a fresh install, so every agent prompts exactly as before)");
     this.say(`  ${this.hookFile}`);
     this.say(`    global Kiro hooks: every new Kiro IDE and CLI session on this ${p.machine} reports to Stream Deck`);
     if (claudeFound) {
@@ -679,6 +803,10 @@ class Installer {
       this.say("    lets the deck answer Kiro's own IDE approval prompts; reload Kiro windows afterwards");
     } else if ((pluginReady || this.packaged) && kiro === undefined) {
       this.say("  Kiro companion extension: skipped (Kiro IDE not found: no 'kiro' command and no Kiro.app)");
+    }
+    if (vscodeReady) {
+      this.say(`  install the companion extension ${COMPANION_ID} into VS Code too`);
+      this.say("    reads GitHub Copilot's limits for the Usage key with VS Code's GitHub sign-in, once you allow it (no gh needed)");
     }
     this.say(`  clean up: backups beyond the newest ${BACKUPS_KEPT} of each, traces of closed Kiro windows, leftovers of interrupted runs`);
     if (o.dry) this.say("  (dry run: nothing will change)");
@@ -774,12 +902,17 @@ class Installer {
     }
 
     this.step("Kiro companion extension");
+    const vsix = companionReady || vscodeReady ? await this.companionVsix() : undefined;
     if (companionReady && kiro !== undefined) {
-      await this.installCompanion(kiro);
+      await this.installCompanion(kiro, vsix);
     } else if (kiro === undefined) {
       this.say("  skipped (Kiro IDE not found: no 'kiro' command and no Kiro.app)");
     } else {
       this.say("  skipped (it is built with the plugin; --skip-plugin leaves both out)");
+    }
+    if (vscodeReady && code !== undefined) {
+      this.step("Companion extension in VS Code");
+      await this.installCompanionInVsCode(code, vsix);
     }
 
     // Which version of the Kiro side is installed. A packaged plugin offers an update only when it
@@ -810,8 +943,12 @@ class Installer {
     this.step("Checking the result");
     if (o.dry) this.say("  (skipped in a dry run)");
     // This installer's own Node runs the command: the launcher may not find one yet (a packaged
-    // setup runs with Stream Deck's PATH, before the plugin noted its Node).
-    else await d.run(process.execPath, [join(this.base, "bin", "ki-deck.mjs"), "doctor"], { inherit: true, timeoutMs: 60_000 });
+    // setup runs with Stream Deck's PATH, before the plugin noted its Node). Its answer is
+    // printed from here, so the install log has it too.
+    else {
+      const doctor = await d.run(process.execPath, [join(this.base, "bin", "ki-deck.mjs"), "doctor"], { timeoutMs: 60_000 });
+      for (const text of [doctor.stdout, doctor.stderr]) if (text.trim()) this.say(text.trimEnd());
+    }
 
     this.say(NEXT_STEPS);
   }
@@ -1064,20 +1201,33 @@ class Installer {
     return undefined;
   }
 
-  /** @param {string} kiro */
-  async installCompanion(kiro) {
+  /**
+   * The companion's .vsix: built once from the checkout (a package carries it). Undefined in a
+   * dry run, and when none was produced (which it says).
+   */
+  async companionVsix() {
+    if (this.o.dry) return undefined;
+    if (!this.packaged) {
+      const built = await this.d.run("npm", ["run", "companion"], { cwd: this.d.root, timeoutMs: 120_000 });
+      if (!built.ok) this.warn("building the companion failed");
+    }
+    const vsix = newestVsix(this.extDir);
+    if (!vsix) this.warn("no companion .vsix was produced; skipping");
+    return vsix;
+  }
+
+  /**
+   * @param {string} kiro
+   * @param {string | undefined} vsix
+   */
+  async installCompanion(kiro, vsix) {
     const { d } = this;
     if (this.o.dry) {
       this.say(`  would ${this.packaged ? "install the companion" : "build the companion and install it"}: kiro --install-extension <vsix> --force`);
       this.say("  would ask you to reload open Kiro windows to activate it");
     } else {
-      if (!this.packaged) {
-        const built = await d.run("npm", ["run", "companion"], { cwd: d.root, timeoutMs: 120_000 });
-        if (!built.ok) this.warn("building the companion failed");
-      }
-      const vsix = newestVsix(this.extDir);
       if (!vsix) {
-        this.warn("no companion .vsix was produced; skipping");
+        // companionVsix said why
       } else if ((await d.run(kiro, ["--install-extension", vsix, "--force"], { timeoutMs: 120_000 })).ok) {
         this.say(`  installed ${basename(vsix)}`);
         this.say("  reload any open Kiro window (Command Palette -> Developer: Reload Window) to activate it");
@@ -1086,6 +1236,28 @@ class Installer {
       }
     }
     this.say("  it lets the deck answer Kiro's own approval prompts in IDE windows (Mirror mode)");
+  }
+
+  /**
+   * The same companion in VS Code, where it only reads Copilot's limits (with VS Code's GitHub
+   * sign-in, after the user allows it once). A failure here is a warning: gh still works.
+   * @param {string} code
+   * @param {string | undefined} vsix
+   */
+  async installCompanionInVsCode(code, vsix) {
+    if (this.o.dry) {
+      this.say("  would install the companion: code --install-extension <vsix> --force");
+    } else if (!vsix) {
+      this.say("  skipped (no companion .vsix)");
+      return;
+    } else if ((await this.d.run(code, ["--install-extension", vsix, "--force"], { timeoutMs: 120_000 })).ok) {
+      this.say(`  installed ${basename(vsix)}`);
+      this.say("  reload open VS Code windows (Command Palette -> Developer: Reload Window) to activate it");
+    } else {
+      this.warn(`could not install the companion into VS Code; install it by hand: code --install-extension "${vsix}" --force`);
+      return;
+    }
+    this.say("  it reads GitHub Copilot's limits for the Usage key with VS Code's GitHub sign-in; VS Code asks you once");
   }
 
   repoVersion() {

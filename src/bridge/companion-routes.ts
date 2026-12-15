@@ -1,6 +1,6 @@
-// What the Kiro companion extension posts to the bridge: its command stream, context use,
-// results of setting and usage requests, and Kiro's own approval prompts. Tier 2: it rests on
-// Kiro's agent hub, which is private.
+// What the companion extension posts to the bridge: its command stream, context use, results of
+// setting and usage requests, and Kiro's own approval prompts. Tier 2: it rests on Kiro's agent
+// hub, which is private. In a VS Code window it only opens the stream and answers `copilot-usage`.
 
 import { basename } from "node:path";
 import type { ApprovalQueue, Decision } from "./approvals";
@@ -33,6 +33,8 @@ export interface CompanionRoutesDeps {
   companions: Companions;
   sessionSettings: Pick<SessionSettings, "ownerLost" | "contextReported">;
   lockdown: () => boolean;
+  /** A companion that reads Copilot's quota connected. */
+  copilotWindow?: () => void;
   now: () => number;
   log: Logger;
   changed: () => void;
@@ -48,13 +50,14 @@ export class CompanionRoutes {
 
   constructor(private readonly deps: CompanionRoutesDeps) {}
 
-  /** A companion opened its command stream (one per Kiro window). */
+  /** A companion opened its command stream (one per Kiro or VS Code window). */
   connect(hello: unknown, write: (line: string) => void): (() => void) | undefined {
     const { companions, log } = this.deps;
     const info = parseCompanionInfo(hello);
     if (!info) return undefined;
-    log.info(`companion ${info.version || "?"} connected (pid ${info.pid}, ${info.folders.length} folder(s))`);
+    log.info(`companion ${info.version || "?"} connected (${info.app === "vscode" ? "VS Code, " : ""}pid ${info.pid}, ${info.folders.length} folder(s))`);
     const remove = companions.add(info, write);
+    if (info.features?.includes("copilot-usage")) this.deps.copilotWindow?.();
     this.deps.changed();
     return () => {
       const lostSessions = companions.sessionsFor(info.pid);

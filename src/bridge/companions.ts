@@ -1,7 +1,9 @@
-// Companion extensions connected to the bridge, one per Kiro window. Each holds a stream open
-// (`POST /v1/companion/connect`) that the bridge writes commands to, one JSON object per line.
-// A command goes to the window that owns the session: the one that reported the session's context,
-// else the one whose workspace folder contains the session's folder.
+// Companion extensions connected to the bridge, one per Kiro window, and from 0.11.0 one per
+// VS Code window. Each holds a stream open (`POST /v1/companion/connect`) that the bridge writes
+// commands to, one JSON object per line. A command for a session goes to the Kiro window that
+// owns it: the one that reported the session's context, else the one whose workspace folder
+// contains the session's folder. A VS Code window only reads Copilot's quota for the deck, so it
+// never receives a session's commands, even with the same folder open.
 
 import { randomUUID } from "node:crypto";
 import { ideRootFor } from "./focus";
@@ -20,6 +22,12 @@ export type CompanionCommand =
   | { kind: "set_config"; requestId: string; sessionId: string; configId: ConfigId; value: string }
   /** Ask the window's agent for the account's usage (`_kiro/account/getUsage`) and post the result back. */
   | { kind: "usage"; requestId: string }
+  /**
+   * A VS Code window: read Copilot's quota (`copilot_internal/user`) with VS Code's own GitHub
+   * sign-in and post the parts parseCopilotUser reads back, through the same usage result. `ask`:
+   * the deck has seen Copilot (or a key shows it), so the window may ask the user for the sign-in.
+   */
+  | { kind: "copilot-usage"; requestId: string; ask?: boolean }
   /**
    * Show a Claude Code conversation in this window: the window opens Claude Code's own link for
    * it (`<scheme>://anthropic.claude-code/open?session=<id>`), made out to itself.
@@ -41,9 +49,12 @@ export interface CompanionUsageResult {
 
 /**
  * Commands a companion understands beyond focus, terminal and set_config (it lists them in its
- * hello): `usage` from 0.9.0, `claude-session` from 0.10.0.
+ * hello): `usage` from 0.9.0, `claude-session` from 0.10.0, `copilot-usage` (VS Code) from 0.11.0.
  */
-export type CompanionFeature = "usage" | "claude-session";
+export type CompanionFeature = "usage" | "claude-session" | "copilot-usage";
+
+/** The editor a companion runs in. */
+export type CompanionApp = "kiro" | "vscode";
 
 export interface CompanionInfo {
   pid: number;
@@ -51,6 +62,8 @@ export interface CompanionInfo {
   folders: string[];
   /** Companions before 0.9.0 send none and skip commands they do not know. */
   features?: CompanionFeature[];
+  /** "vscode" for a VS Code window (0.11.0); absent for Kiro, as from every companion before. */
+  app?: CompanionApp;
 }
 
 interface Link {
@@ -67,8 +80,13 @@ interface PendingConfig {
   timer: NodeJS.Timeout;
 }
 
+type UsageKind = "usage" | "copilot-usage";
+/** What a usage request sends beyond its kind and ID. */
+type UsageExtra = { ask?: boolean };
+
 interface PendingUsage {
   link: Link;
+  kind: UsageKind;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -76,18 +94,27 @@ interface PendingUsage {
 
 const MAX_FOLDERS = 64;
 const CONFIG_TIMEOUT_MS = 12_000;
-/** The companion gives Kiro's agent 10 s; a window that has not answered after this is skipped. */
+/**
+ * The companion gives Kiro's agent 10 s, and GitHub 10 s for Copilot's quota; a window that has
+ * not answered after this is skipped.
+ */
 const USAGE_TIMEOUT_MS = 12_000;
-const FEATURES: readonly CompanionFeature[] = ["usage", "claude-session"];
+const FEATURES: readonly CompanionFeature[] = ["usage", "claude-session", "copilot-usage"];
+
+/** What a window is called in errors and the log. */
+const appName = (link: Link) => (link.info.app === "vscode" ? "VS Code" : "Kiro");
+
+/** A window answered the request, with a failure (not a timeout or a closed stream). */
+class AnsweredError extends Error {}
 
 /** Reads the hello a companion sends when it opens its stream. Undefined when unusable. */
 export function parseCompanionInfo(value: unknown): CompanionInfo | undefined {
-  const v = value as { pid?: unknown; version?: unknown; folders?: unknown; features?: unknown } | null;
+  const v = value as { pid?: unknown; version?: unknown; folders?: unknown; features?: unknown; app?: unknown } | null;
   if (typeof v !== "object" || v === null) return undefined;
   if (typeof v.pid !== "number" || !Number.isInteger(v.pid) || v.pid <= 1) return undefined;
   const folders = Array.isArray(v.folders) ? v.folders.filter((f): f is string => typeof f === "string" && isAbsolutePath(f)).slice(0, MAX_FOLDERS) : [];
   const features = Array.isArray(v.features) ? FEATURES.filter((f) => (v.features as unknown[]).includes(f)) : [];
-  return { pid: v.pid, version: typeof v.version === "string" ? v.version.slice(0, 32) : "", folders, features };
+  return { pid: v.pid, version: typeof v.version === "string" ? v.version.slice(0, 32) : "", folders, features, ...(v.app === "vscode" ? { app: "vscode" as const } : {}) };
 }
 
 export class Companions {
@@ -113,14 +140,14 @@ export class Companions {
         if (pending.link !== link) continue;
         clearTimeout(pending.timer);
         this.pendingUsage.delete(id);
-        pending.reject(new Error("Kiro companion disconnected"));
+        pending.reject(new Error(`${appName(link)} companion disconnected`));
       }
     };
   }
 
   /** True when a connected window can report the account's usage. */
   canReportUsage(): boolean {
-    return [...this.links].some((link) => link.info.features?.includes("usage"));
+    return this.withFeature("usage").length > 0;
   }
 
   /**
@@ -128,15 +155,38 @@ export class Companions {
    * window is signed in to the same account). `parse` decides what counts as an answer; when no
    * window gives one, this rejects with the last reason.
    */
-  async requestUsage<T>(parse: (result: unknown) => T): Promise<T> {
-    const links = [...this.links].reverse().filter((link) => link.info.features?.includes("usage"));
-    if (!links.length) throw new Error("no Kiro window with companion 0.9.0 or later is open");
+  requestUsage<T>(parse: (result: unknown) => T): Promise<T> {
+    return this.requestFrom("usage", parse, "no Kiro window with companion 0.9.0 or later is open");
+  }
+
+  /** True when a VS Code window can read Copilot's quota (companion 0.11.0 in VS Code). */
+  canReportCopilotUsage(): boolean {
+    return this.withFeature("copilot-usage").length > 0;
+  }
+
+  /**
+   * Copilot's quota read with VS Code's GitHub sign-in, from the newest VS Code window. The next
+   * one is asked only when it gives no answer: every window shares the same sign-in and the
+   * user's one OK, so a second window would only ask the same question again.
+   */
+  requestCopilotUsage<T>(parse: (result: unknown) => T, ask = false): Promise<T> {
+    return this.requestFrom("copilot-usage", parse, "no VS Code window with the ki-deck companion 0.11.0 or later is open", ask ? { ask } : {});
+  }
+
+  private withFeature(feature: CompanionFeature): Link[] {
+    return [...this.links].reverse().filter((link) => link.info.features?.includes(feature));
+  }
+
+  private async requestFrom<T>(kind: UsageKind, parse: (result: unknown) => T, none: string, extra: UsageExtra = {}): Promise<T> {
+    const links = this.withFeature(kind);
+    if (!links.length) throw new Error(none);
     let last: unknown;
     for (const link of links) {
       if (!this.links.has(link)) continue; // closed while an earlier window was asked
       try {
-        return parse(await this.askUsage(link));
+        return parse(await this.askUsage(link, kind, extra));
       } catch (error) {
+        if (kind === "copilot-usage" && error instanceof AnsweredError) throw error;
         last = error;
       }
     }
@@ -150,21 +200,21 @@ export class Companions {
     clearTimeout(pending.timer);
     this.pendingUsage.delete(requestId);
     if (result.ok) pending.resolve(result.result);
-    else pending.reject(new Error(result.error || "Kiro did not return usage"));
+    else pending.reject(new AnsweredError(result.error || (pending.kind === "usage" ? "Kiro did not return usage" : "VS Code did not return Copilot's quota")));
     return true;
   }
 
-  private askUsage(link: Link): Promise<unknown> {
+  private askUsage(link: Link, kind: UsageKind, extra: UsageExtra): Promise<unknown> {
     const requestId = `usage-${randomUUID()}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingUsage.delete(requestId);
-        reject(new Error("the Kiro window did not answer the usage request"));
+        reject(new Error(`the ${appName(link)} window did not answer the usage request`));
       }, USAGE_TIMEOUT_MS);
       timer.unref();
-      this.pendingUsage.set(requestId, { link, resolve, reject, timer });
+      this.pendingUsage.set(requestId, { link, kind, resolve, reject, timer });
       try {
-        link.write(`${JSON.stringify({ kind: "usage", requestId } satisfies CompanionCommand)}\n`);
+        link.write(`${JSON.stringify({ kind, requestId, ...extra })}\n`);
       } catch (error) {
         clearTimeout(timer);
         this.pendingUsage.delete(requestId);
@@ -175,7 +225,7 @@ export class Companions {
 
   /** The companion in process `pid` reported this session. True when its owner changed. */
   claim(pid: number, sessionId: string): boolean {
-    const owner = [...this.links].reverse().find((link) => link.info.pid === pid);
+    const owner = this.kiroLinks().find((link) => link.info.pid === pid);
     if (!owner) return false;
     const previous = this.claimedOwner(sessionId);
     if (previous === owner) return false;
@@ -272,6 +322,11 @@ export class Companions {
     return [...this.links].map((link) => link.info);
   }
 
+  /** The Kiro windows' companions: the ones a session's commands can reach. */
+  listKiro(): CompanionInfo[] {
+    return [...this.links].filter((link) => link.info.app !== "vscode").map((link) => link.info);
+  }
+
   private bumpGeneration(sessionId: string): void {
     this.ownerGenerations.set(sessionId, this.generation(sessionId) + 1);
   }
@@ -282,16 +337,20 @@ export class Companions {
     pending.reject(new Error(message));
   }
 
+  /** Kiro windows, newest first (after a window reload, its newest stream wins). */
+  private kiroLinks(): Link[] {
+    return [...this.links].reverse().filter((link) => link.info.app !== "vscode");
+  }
+
   private claimedOwner(sessionId: string): Link | undefined {
-    return [...this.links].reverse().find((link) => link.sessions.has(sessionId));
+    return this.kiroLinks().find((link) => link.sessions.has(sessionId));
   }
 
   private owner(sessionId: string, cwd: string): Link | undefined {
-    const links = [...this.links].reverse(); // after a window reload, its newest stream wins
     const claimed = this.claimedOwner(sessionId);
     if (claimed || !cwd) return claimed;
     let best: { link: Link; length: number } | undefined;
-    for (const link of links) {
+    for (const link of this.kiroLinks()) {
       const root = ideRootFor(cwd, link.info.folders);
       if (root && root.length > (best?.length ?? -1)) best = { link, length: root.length };
     }

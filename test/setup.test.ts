@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { powershellPath } from "../src/bridge/desktop";
 import { silentLogger } from "../src/bridge/logger";
-import { Setup, type LongRunner } from "../src/bridge/setup";
+import { ownKdHook, Setup, type LongRunner } from "../src/bridge/setup";
 import { PATH_HINT_PREFIX } from "../scripts/install/core.mjs";
 
 /** Stands in for Stream Deck's bundled Node, which runs the plugin and so the installer. */
@@ -73,7 +73,7 @@ describe("Setup", () => {
     expect(ran.map((r) => r.cmd)).toEqual(["/usr/bin/osascript", NODE, "/usr/bin/osascript"]);
     expect(ran[0]!.args).toContain("Set up");
     expect(ran[1]!.args).toEqual([join(pluginDir, "setup", "scripts", "install.mjs"), "--yes"]);
-    expect(ran[2]!.args).toContain("Kiro is set up for Stream Deck");
+    expect(ran[2]!.args).toContain("ki-deck is set up for Stream Deck");
     expect(ran[2]!.args.at(-1)).toContain("Check with: ki-deck doctor");
     expect(readFileSync(join(base, "logs", "setup-20261111-083000.log"), "utf8")).toContain("installed");
     expect(setup.need()).toBe("none");
@@ -115,6 +115,26 @@ describe("Setup", () => {
     const newer = fixture();
     installed(newer, "1.0.0", "kd-hook v3, edited\n");
     expect(newer.setup.need()).toBe("none");
+  });
+
+  it("offers to add hooks for an agent that came after the install, and names it", async () => {
+    const f = fixture("Not now");
+    installed(f, "0.9.0");
+    expect(f.setup.agentsWithoutHooks()).toEqual([]);
+    // Claude Code's extension in VS Code, never started: no ~/.claude yet.
+    mkdirSync(join(f.home, ".vscode", "extensions", "anthropic.claude-code-2.1.347"), { recursive: true });
+    mkdirSync(join(f.home, ".copilot"), { recursive: true });
+    expect(f.setup.agentsWithoutHooks()).toEqual(["Claude Code", "GitHub Copilot"]);
+    expect(f.setup.need()).toBe("update");
+    await f.setup.offer();
+    expect(f.ran[0]!.args.join(" ")).toContain("Claude Code and GitHub Copilot are on this computer without ki-deck's hooks");
+
+    // What the installer then writes satisfies the offer.
+    const after = fixture();
+    installed(after, "0.9.0");
+    mkdirSync(join(after.home, ".copilot"), { recursive: true });
+    write(join(after.home, ".copilot", "hooks", "ki-deck.json"), "{}\n");
+    expect(after.setup.need()).toBe("none");
   });
 
   it("falls back to comparing files for installs from before the version stamp", () => {
@@ -220,7 +240,7 @@ describe("Setup", () => {
     expect(f.ran[0]!.args.slice(0, 2)).toEqual(["_dialog", "ki-deck"]);
     expect(f.ran[0]!.args[2]).toContain("Yes: Set up    No: Not now");
     expect(f.ran[0]!.args[3]).toBe("900");
-    expect(f.ran[2]!.env).toMatchObject({ KD_TITLE: "Kiro is set up for Stream Deck" });
+    expect(f.ran[2]!.env).toMatchObject({ KD_TITLE: "ki-deck is set up for Stream Deck" });
     expect(f.setup.need()).toBe("none");
   });
 
@@ -241,5 +261,18 @@ describe("Setup", () => {
     const f = windowsFixture(() => ({ ok: true, stdout: "no\r\n", stderr: "" }));
     await f.setup.offer(true);
     expect(f.ran.map((r) => r.cmd)).toEqual([f.kdHook]);
+  });
+});
+
+describe("ownKdHook", () => {
+  const plugin = join("Plugins", "net.streiner.ki-deck.sdPlugin");
+  const packaged = join(plugin, "setup", "hooks", "bin", "windows-amd64", "kd-hook.exe");
+  const repo = join("Plugins", "hooks", "bin", "windows-amd64", "kd-hook.exe"); // a plugin linked from the repository
+
+  it("takes the package's kd-hook, else the repository's build next to a linked plugin, never ~/.ki-deck's", () => {
+    expect(ownKdHook(plugin, "win32", "x64", (p) => p === packaged || p === repo)).toBe(packaged);
+    expect(ownKdHook(plugin, "win32", "x64", (p) => p === repo)).toBe(repo);
+    expect(ownKdHook(plugin, "win32", "x64", () => false)).toBeUndefined();
+    expect(ownKdHook(plugin, "darwin", "arm64", (p) => p.endsWith(join("darwin-arm64", "kd-hook")))).toBe(join(plugin, "setup", "hooks", "bin", "darwin-arm64", "kd-hook"));
   });
 });

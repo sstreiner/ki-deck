@@ -1,4 +1,4 @@
-// Stream Deck companion for Kiro IDE. Runs in every Kiro window.
+// Stream Deck companion for Kiro IDE. Runs in every Kiro window, and from 0.11.0 in VS Code too.
 //
 // It connects to the window's agent hub as an observer, so it sees every permission request
 // Kiro shows with the full question. Each one is handed to the plugin's bridge over the private
@@ -13,6 +13,10 @@
 // In an untrusted folder it does nothing but wait for trust (`untrustedWorkspaces: limited`).
 // Kiro decides once, when a window's agent starts, whether that window runs hooks, so a folder
 // trusted after its window opened runs none until the window reloads; the companion offers it.
+//
+// In VS Code it does one thing: it reads GitHub Copilot's limits for the Usage key with VS Code's
+// own GitHub sign-in (copilot.ts), once the user allowed it, so the deck needs no gh for them. It
+// opens the bridge's command stream for that alone; no agent hub, no context use, no trace.
 
 import { execFile } from "node:child_process";
 import { appendFile, mkdir, readdir } from "node:fs/promises";
@@ -24,10 +28,11 @@ import { optionOf, type PermissionAsk } from "./ask";
 import { BridgeLink, NOT_OUR_BRIDGE, type CompanionCommand } from "./bridge-link";
 import { ContextPoller } from "./context";
 import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
+import { COPILOT_EXTENSIONS, GITHUB_SCOPES, readCopilotQuota } from "./copilot";
 import { newerInstalled } from "./update";
 
 /** Must equal extension/package.json "version" (a test checks). Traced at start for `doctor`. */
-export const VERSION = "0.10.0";
+export const VERSION = "0.11.0";
 const EXTENSION_ID = "sstreiner.ki-deck-companion";
 /** Kiro's agent extension, which starts each window's agent (and decides then whether hooks run). */
 const KIRO_AGENT_ID = "kiro.kiroAgent";
@@ -39,6 +44,8 @@ const UPDATE_CHECK_MS = 60_000;
 
 /** A bridge without the command stream (plugin before 0.8.0) is asked again this rarely. */
 const OLD_BRIDGE_RETRY_MS = 60_000;
+/** globalState: the user said "Not now" to reading Copilot's limits with their GitHub sign-in. */
+const COPILOT_DECLINED = "copilotUsage.declined";
 
 const link = new BridgeLink(bridgeEndpoint(BASE), bridgeKeyFile(BASE));
 
@@ -54,6 +61,15 @@ let updateTimer: ReturnType<typeof setInterval> | undefined;
 let offeredReload: string | undefined;
 let stopped = false;
 let output: vscode.OutputChannel;
+/** "vscode" in VS Code (and any editor but Kiro): it only reads Copilot's limits there. */
+let app: "kiro" | "vscode" = "kiro";
+let globalState: vscode.Memento | undefined;
+/** The "Allow / Not now" question is open in this window. */
+let askingCopilot = false;
+/** VS Code was asked once to offer the sign-in in its Accounts menu. */
+let accountsOffered = false;
+/** The last Copilot failure, logged once until it changes or a read succeeds. */
+let copilotError: string | undefined;
 
 /** Context use over short-lived hub connections that ask and leave (see context.ts). */
 const contexts = new ContextPoller({
@@ -78,6 +94,11 @@ const QUIET: HubEvents = { ask: () => undefined, resolved: () => undefined, sess
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("ki-deck");
   context.subscriptions.push(output, { dispose: () => stop() });
+  if (!inKiro()) {
+    app = "vscode";
+    log(`companion ${VERSION} started in ${vscode.env.appName} (pid ${process.pid}): it reads Copilot's limits for the Stream Deck`);
+    return startInVsCode(context);
+  }
   log(`companion ${VERSION} started (pid ${process.pid}); trace: ${TRACE}`);
   void trace({ event: "started", version: VERSION, pid: process.pid, trusted: vscode.workspace.isTrusted });
   if (vscode.workspace.isTrusted) return start(context);
@@ -95,12 +116,37 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-/** Everything the companion does in a trusted window. */
+/** Kiro: its own URI scheme, or its agent extension (a renamed build keeps that). */
+function inKiro(): boolean {
+  return vscode.env.uriScheme === "kiro" || vscode.extensions.getExtension(KIRO_AGENT_ID) !== undefined;
+}
+
+/** Everything the companion does in a trusted Kiro window. */
 function start(context: vscode.ExtensionContext): void {
   void connect();
   openCommands();
   // The bridge routes Session keys by workspace folder, so it needs the current ones.
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => reopenCommands()));
+  watchForUpdates(context);
+}
+
+/**
+ * VS Code: only the command stream, for `copilot-usage`. Trusted or not, as it reads no folder.
+ * A sign-in allowed later (in the Accounts menu, say) reconnects, and the bridge reads at once.
+ */
+function startInVsCode(context: vscode.ExtensionContext): void {
+  globalState = context.globalState;
+  openCommands();
+  context.subscriptions.push(
+    vscode.authentication.onDidChangeSessions((e) => {
+      // While the question is open, its own "Allow" reconnects once VS Code's dialog is done.
+      if (e.provider.id === "github" && copilotError !== undefined && !askingCopilot) void signedInSince();
+    }),
+  );
+  watchForUpdates(context);
+}
+
+function watchForUpdates(context: vscode.ExtensionContext): void {
   const extensionsDir = dirname(context.extensionPath);
   updateTimer = setInterval(() => void offerReload(extensionsDir), UPDATE_CHECK_MS);
   void offerReload(extensionsDir);
@@ -127,16 +173,19 @@ function stop(): void {
  */
 function openCommands(): void {
   if (stopped) return;
-  const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+  // A VS Code window tells the bridge no folders: it never receives a session's commands.
+  const folders = app === "kiro" ? (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) : [];
   let opened = false;
   closeCommands = link.commands(
-    { pid: process.pid, version: VERSION, folders, features: ["usage", "claude-session"] },
+    app === "kiro"
+      ? { pid: process.pid, version: VERSION, folders, features: ["usage", "claude-session"] }
+      : { pid: process.pid, version: VERSION, folders, features: ["copilot-usage"], app: "vscode" },
     {
       onOpen: () => {
         opened = true;
         commandsOpen = true;
         log("connected to the Stream Deck bridge");
-        contexts.resend();
+        if (app === "kiro") contexts.resend();
       },
       onCommand: (command) => void runCommand(command),
       onClose: (reason) => {
@@ -163,6 +212,8 @@ function reopenCommands(): void {
 
 /** A command from the Stream Deck bridge for this Kiro window. */
 async function runCommand(command: CompanionCommand): Promise<void> {
+  if (command.kind === "copilot-usage") return reportCopilotUsage(command.requestId, command.ask === true);
+  if (app !== "kiro") return; // the bridge sends a VS Code window nothing else
   try {
     if (command.kind === "focus") {
       // Kiro's own command: switches the chat panel to that chat, as picking it from the history does.
@@ -210,6 +261,101 @@ async function reportUsage(requestId: string): Promise<void> {
     await link.usageResult(process.pid, requestId, { ok: false, error });
     log(`USAGE failed: ${error}`);
   }
+}
+
+/**
+ * Reads Copilot's quota with VS Code's GitHub sign-in and hands the bridge the parts the deck
+ * shows. Always answers, at once, so the bridge can fall back to gh: while the user has not yet
+ * allowed it, the answer says so and the question waits in the window.
+ */
+async function reportCopilotUsage(requestId: string, ask: boolean): Promise<void> {
+  try {
+    const session = await githubSession(ask);
+    const result = await readCopilotQuota(session.accessToken, VERSION);
+    result.login ??= session.account.label;
+    await link.usageResult(process.pid, requestId, { ok: true, result });
+    if (copilotError !== undefined) log(`Copilot's limits: read again as ${session.account.label}`);
+    copilotError = undefined;
+  } catch (err) {
+    const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+    await link.usageResult(process.pid, requestId, { ok: false, error });
+    if (error !== copilotError) log(`Copilot's limits: ${error}`);
+    copilotError = error;
+  }
+}
+
+/**
+ * VS Code's GitHub session for Copilot's scopes, without asking (`silent`). When ki-deck may not
+ * use it yet: ask once, in this window, if the bridge says the deck has seen Copilot (`ask`),
+ * unless the user said "Not now" before (then VS Code's Accounts menu offers it) or Copilot is
+ * not installed or turned off (then nobody is asked).
+ */
+async function githubSession(ask: boolean): Promise<vscode.AuthenticationSession> {
+  const session = await vscode.authentication.getSession("github", GITHUB_SCOPES, { silent: true });
+  if (session) {
+    if (globalState?.get(COPILOT_DECLINED)) await globalState.update(COPILOT_DECLINED, undefined);
+    return session;
+  }
+  // VS Code 1.150 ships Copilot Chat built in; `chat.disableAIFeatures` turns it off.
+  const copilotOn = COPILOT_EXTENSIONS.some((id) => vscode.extensions.getExtension(id)) && vscode.workspace.getConfiguration("chat").get("disableAIFeatures") !== true;
+  if (!copilotOn) throw new Error("GitHub Copilot is not installed in VS Code, or turned off");
+  if (globalState?.get(COPILOT_DECLINED)) {
+    offerInAccountsMenu();
+    throw new Error("not allowed to use VS Code's GitHub sign-in: allow ki-deck in VS Code's Accounts menu");
+  }
+  if (!ask) throw new Error("not allowed yet to use VS Code's GitHub sign-in; VS Code asks once the deck has seen a Copilot chat");
+  if (!askingCopilot) void askForCopilot();
+  throw new Error("waiting for your OK in VS Code to read Copilot's limits with your GitHub sign-in");
+}
+
+/** The one question: "Allow" goes on to VS Code's own sign-in dialog; anything else is remembered. */
+async function askForCopilot(): Promise<void> {
+  askingCopilot = true;
+  try {
+    const choice = await vscode.window.showInformationMessage(
+      "ki-deck can show GitHub Copilot's limits on your Stream Deck. It reads them from GitHub with your GitHub sign-in in VS Code; the token stays in VS Code.",
+      "Allow",
+      "Not now",
+    );
+    if (choice !== "Allow") {
+      await globalState?.update(COPILOT_DECLINED, true);
+      log("Copilot's limits: not now (VS Code's Accounts menu still offers it)");
+      offerInAccountsMenu();
+      return;
+    }
+    const session = await vscode.authentication.getSession("github", GITHUB_SCOPES, { createIfNone: true });
+    log(`Copilot's limits: allowed, reading them as ${session.account.label}`);
+    reopenCommands(); // the bridge reads at once when a window connects
+  } catch (err) {
+    // The user cancelled VS Code's dialog, or the sign-in failed.
+    await globalState?.update(COPILOT_DECLINED, true);
+    log(`Copilot's limits: no GitHub sign-in (${err instanceof Error ? err.message : String(err)})`);
+    offerInAccountsMenu();
+  } finally {
+    askingCopilot = false;
+  }
+}
+
+/** Neither silent nor createIfNone: VS Code lists "Sign in with GitHub to use ki-deck" in its Accounts menu. */
+function offerInAccountsMenu(): void {
+  if (accountsOffered) return;
+  accountsOffered = true;
+  vscode.authentication.getSession("github", GITHUB_SCOPES, {}).then(
+    (session) => void (session && signedInSince()),
+    () => undefined,
+  );
+}
+
+/** GitHub's sessions changed after a failed read: if ki-deck may use one now, tell the bridge. */
+async function signedInSince(): Promise<void> {
+  try {
+    if (!(await vscode.authentication.getSession("github", GITHUB_SCOPES, { silent: true }))) return;
+  } catch {
+    return;
+  }
+  await globalState?.update(COPILOT_DECLINED, undefined);
+  copilotError = undefined;
+  reopenCommands();
 }
 
 /** Sends a correlated result even when the hub is offline or rejects the setting. */
@@ -281,10 +427,8 @@ async function offerReload(extensionsDir: string): Promise<void> {
   if (!newer || newer === offeredReload) return;
   offeredReload = newer;
   log(`companion ${newer} is installed; this window still runs ${VERSION}`);
-  const choice = await vscode.window.showInformationMessage(
-    `ki-deck ${newer} is installed. Reload this window so the Stream Deck gets its approval prompts, context use and focus.`,
-    "Reload Window",
-  );
+  const what = app === "kiro" ? "gets its approval prompts, context use and focus" : "reads Copilot's limits through it";
+  const choice = await vscode.window.showInformationMessage(`ki-deck ${newer} is installed. Reload this window so the Stream Deck ${what}.`, "Reload Window");
   if (choice === "Reload Window") await vscode.commands.executeCommand("workbench.action.reloadWindow");
 }
 

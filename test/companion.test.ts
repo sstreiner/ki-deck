@@ -413,6 +413,9 @@ describe("bridge commands", () => {
     expect(parseCommand('{"kind":"set_config","requestId":"config-1","sessionId":"sess_1","configId":"secret","value":"x"}')).toBeUndefined();
     expect(parseCommand('{"kind":"usage","requestId":"usage-1"}')).toEqual({ kind: "usage", requestId: "usage-1" });
     expect(parseCommand('{"kind":"usage"}')).toBeUndefined();
+    expect(parseCommand('{"kind":"copilot-usage","requestId":"usage-1"}')).toEqual({ kind: "copilot-usage", requestId: "usage-1", ask: false });
+    expect(parseCommand('{"kind":"copilot-usage","requestId":"usage-1","ask":true}')).toEqual({ kind: "copilot-usage", requestId: "usage-1", ask: true });
+    expect(parseCommand('{"kind":"copilot-usage","requestId":"usage-1","ask":"yes"}')).toEqual({ kind: "copilot-usage", requestId: "usage-1", ask: false });
     expect(parseCommand('{"kind":"claude-session","sessionId":"fdd0b04a-9eee-4f9f-b500-302f433175ef"}')).toEqual({ kind: "claude-session", sessionId: "fdd0b04a-9eee-4f9f-b500-302f433175ef" });
     expect(parseCommand('{"kind":"claude-session","sessionId":"x&prompt=rm -rf"}')).toBeUndefined(); // nothing but an ID goes into the link
     expect(parseCommand('{"kind":"terminal","tty":"../../etc"}')).toBeUndefined();

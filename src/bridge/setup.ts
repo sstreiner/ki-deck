@@ -12,9 +12,9 @@
 
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { compareVersions, parseVersion } from "../companion/update";
 import { desktopOS, dialogFailed, notification, parseAnswer, question, type DesktopOS } from "./desktop";
 import type { Logger } from "./logger";
@@ -63,6 +63,16 @@ export function goTarget(platform: NodeJS.Platform | DesktopOS, arch: string): s
   const goos = platform === "win32" ? "windows" : platform;
   const goarch = arch === "x64" ? "amd64" : arch;
   return `${goos}-${goarch}`;
+}
+
+/**
+ * The kd-hook built with this plugin, for its desktop helpers: the package's (`setup/hooks/bin`),
+ * or in a plugin linked from the repository the build next to it (`npm run build`). Never the
+ * one in ~/.ki-deck/bin, which can be older than the plugin and not know a newer helper.
+ */
+export function ownKdHook(pluginDir: string, os: DesktopOS, arch: string, exists: (path: string) => boolean = existsSync): string | undefined {
+  const build = ["hooks", "bin", goTarget(os, arch), kdHookName(os)];
+  return [join(pluginDir, "setup", ...build), join(dirname(pluginDir), ...build)].find((p) => exists(p));
 }
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 /** need() reads a few small files; cache it this long between redraws. */
@@ -169,6 +179,8 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
     const kdHook = join(base, "bin", name);
     const hookFile = join(home, ".kiro", "hooks", "ki-deck.json");
     if (!existsSync(kdHook) || !existsSync(hookFile)) return "install";
+    // An agent that came after the install has no hooks yet, and its sessions never reach the deck.
+    if (this.agentsWithoutHooks().length > 0) return "update";
     const stamped = readText(join(base, "VERSION"));
     if (stamped) return parseVersion(this.version) && parseVersion(stamped) && compareVersions(this.version, stamped) > 0 ? "update" : "none";
     // Installs from before the VERSION stamp (macOS only): compare what they installed.
@@ -178,6 +190,31 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
       [join(this.dir, "hooks", "ki-deck.json"), hookFile],
     ];
     return files.some(([shipped, installed]) => !sameFile(shipped, installed)) ? "update" : "none";
+  }
+
+  /**
+   * Claude Code and Copilot when they are on this computer without ki-deck's hooks. Only signs
+   * the installer looks for too (scripts/install/core.mjs), so its run always satisfies the
+   * offer: their config folders, Claude Code's extension in VS Code or Kiro, and VS Code's own
+   * folder for Copilot, which comes with it.
+   */
+  agentsWithoutHooks(): Array<"Claude Code" | "GitHub Copilot"> {
+    const { home, env } = this.options;
+    const missing: Array<"Claude Code" | "GitHub Copilot"> = [];
+    const extensions = (dir: string, prefix: string) => {
+      try {
+        return readdirSync(dir).some((n) => n.startsWith(prefix));
+      } catch {
+        return false;
+      }
+    };
+    const vscode = join(home, ".vscode", "extensions");
+    const claude = existsSync(join(home, ".claude")) || extensions(vscode, "anthropic.claude-code-") || extensions(join(home, ".kiro", "extensions"), "anthropic.claude-code-");
+    if (claude && !existsSync(join(home, ".claude", "skills", "ki-deck", "hooks", "hooks.json"))) missing.push("Claude Code");
+    const copilotHome = env.COPILOT_HOME || join(home, ".copilot");
+    const copilot = existsSync(copilotHome) || existsSync(join(home, ".vscode"));
+    if (copilot && !existsSync(join(copilotHome, "hooks", "ki-deck.json"))) missing.push("GitHub Copilot");
+    return missing;
   }
 
   /**
@@ -207,16 +244,19 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
     try {
       const update = need === "update";
       const button = update ? "Update" : "Set up";
+      const unhooked = this.agentsWithoutHooks();
       const text = update
-        ? `The Kiro side of ki-deck on this computer is older than this plugin (${this.version}). Update it?\n\nThe installer backs up every file it replaces.`
+        ? unhooked.length > 0
+          ? `${unhooked.join(" and ")} ${unhooked.length > 1 ? "are" : "is"} on this computer without ki-deck's hooks, so ${unhooked.length > 1 ? "their" : "its"} sessions do not show on the deck. Add them?\n\nThe installer backs up every file it replaces.`
+          : `ki-deck's hooks and tools on this computer are older than this plugin (${this.version}). Update them?\n\nThe installer backs up every file it replaces.`
         : [
             "ki-deck needs a one-time setup on this computer:",
             "",
             "• kd-hook and the ki-deck command in ~/.ki-deck",
-            "• global Kiro hooks (~/.kiro/hooks/ki-deck.json): new Kiro sessions report to the deck",
-            "• the Kiro companion extension, so the deck can answer Kiro's own prompts",
+            `• hooks, so new sessions report to the deck: ${["Kiro", ...unhooked].join(", ")}`,
+            "• the companion extension in Kiro and VS Code: the deck answers Kiro's own prompts and reads Copilot's limits",
             "",
-            "Nothing is gated: Kiro keeps asking exactly as before. Undo any time with: ki-deck uninstall",
+            "Nothing is gated: every agent keeps asking exactly as before. Undo any time with: ki-deck uninstall",
           ].join("\n");
       const exec = this.options.exec ?? execLong;
       // The package's own kd-hook asks on Windows: an installed one may be older than `_dialog`.
@@ -280,7 +320,10 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
         // The installer prints the PATH line when the command may not be on the user's PATH.
         const hinted = result.stdout.includes(PATH_HINT) || result.stdout.includes(WINDOWS_PATH_HINT);
         const doctor = hinted ? `${this.shortPath(join(this.options.base, "bin", "ki-deck"))} doctor` : "ki-deck doctor";
-        await this.notify("Kiro is set up for Stream Deck", `Start a new chat in Kiro and reload open Kiro windows once. Check with: ${doctor}`);
+        await this.notify(
+          "ki-deck is set up for Stream Deck",
+          `New chats in Kiro, Claude Code and Copilot report to the deck (in an open Claude Code session: /reload-plugins). Reload open Kiro and VS Code windows once. Check with: ${doctor}`,
+        );
       } else {
         this.options.log.warn(`setup: the installer failed, see ${logFile}`);
         await this.notify("ki-deck: setup failed", `See ${logFile}`);

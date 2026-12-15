@@ -1,8 +1,8 @@
 package main
 
 // Desktop helpers for the plugin on Windows, where the alternative is PowerShell: slow to start
-// (about 1.5 s), and under Constrained Language Mode, which managed PCs often enforce, Add-Type
-// and COM objects are blocked. Both helpers are plain Win32 calls.
+// (0.4 to 1.5 s), and under Constrained Language Mode, which managed PCs often enforce, Add-Type
+// and COM objects are blocked. All helpers are plain Win32 calls.
 
 import (
 	"fmt"
@@ -71,9 +71,36 @@ func dialogAnswer(title, text string, wait time.Duration) (string, error) {
 	}
 }
 
-// helper runs `kd-hook _idle` or `kd-hook _dialog <title> <text> <seconds>`.
+// openTarget opens a file in its default app, or a link (vscode://…) in the app registered for
+// it, as a double click or Start-Process would: ShellExecuteW, after COM is started on this
+// thread as Microsoft asks for (file handlers may be COM objects).
+func openTarget(target string) error {
+	t, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	verb, _ := windows.UTF16PtrFromString("open")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err == nil {
+		defer windows.CoUninitialize()
+	}
+	return windows.ShellExecute(0, verb, t, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+// helper runs `kd-hook _idle`, `kd-hook _dialog <title> <text> <seconds>` or `kd-hook _open <target>`.
 func helper(s *sys, mode string) int {
 	switch mode {
+	case "_open":
+		if len(s.args) != 2 || s.args[1] == "" {
+			fmt.Fprintln(s.stderr, "usage: kd-hook _open <file or link>")
+			return 1
+		}
+		if err := openTarget(s.args[1]); err != nil {
+			fmt.Fprintln(s.stderr, "kd-hook _open:", err)
+			return 1
+		}
+		return 0
 	case "_idle":
 		ms, err := idleMillis()
 		if err != nil {

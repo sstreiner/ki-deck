@@ -4,10 +4,11 @@
 //
 // Values never become code: AppleScript gets them as argv, PowerShell as environment variables
 // of a fixed script (-EncodedCommand, which execution policy does not apply to), other tools as
-// plain arguments. PowerShell starts slowly (about 1.5 s), and Constrained Language Mode on
-// managed PCs blocks Add-Type and COM objects, so on Windows the setup question and the idle
-// time come from kd-hook.exe (hooks/kd-hook/helpers_windows.go); PowerShell only opens files
-// and shows toasts, where a failure costs nothing but the toast.
+// plain arguments. PowerShell starts slowly (0.4 to 1.5 s), and Constrained Language Mode on
+// managed PCs blocks Add-Type and COM objects, so on Windows the setup question, the idle time
+// and opening files come from kd-hook.exe (hooks/kd-hook/helpers_windows.go); PowerShell only
+// shows toasts, where a failure costs nothing but the toast, and opens files when the plugin
+// has no kd-hook of its own.
 
 import { win32 } from "node:path";
 
@@ -50,9 +51,14 @@ export function powershell(script: string, env: Record<string, string> = {}): St
 
 const START_PROCESS = "Start-Process -FilePath $env:KD_FILE";
 
-export function openFile(file: string, os: DesktopOS): Step {
+/**
+ * Opens a file in its default app, or a link in the app registered for it. On Windows `kdHook`
+ * (ShellExecuteW, about 50 ms) must be the plugin's own kd-hook (`ownKdHook` in setup.ts): an
+ * older one would take `_open` for a hook and wait for input. Without it, PowerShell.
+ */
+export function openFile(file: string, os: DesktopOS, kdHook?: string): Step {
   if (os === "darwin") return { cmd: OPEN, args: [file] };
-  if (os === "win32") return powershell(START_PROCESS, { KD_FILE: file });
+  if (os === "win32") return kdHook ? { cmd: kdHook, args: ["_open", file] } : powershell(START_PROCESS, { KD_FILE: file });
   return { cmd: "xdg-open", args: [file] };
 }
 

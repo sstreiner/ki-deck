@@ -163,6 +163,11 @@ export interface UsageTiming {
   idleMs: number;
   /** A nudge waits until this long after the last fetch (sources that start a program each time). */
   minGapMs?: number;
+  /**
+   * No fetch at all, presses included, this soon after the last one: for a source whose service
+   * refuses frequent reads (Claude Code's usage endpoint answers 429).
+   */
+  floorMs?: number;
 }
 
 /** How often the monitor checks whether a refresh is due. */
@@ -231,8 +236,16 @@ export class UsageMonitor<T = UsageSnapshot> {
     this.nudgeAt = Math.min(this.nudgeAt ?? at, at);
   }
 
-  /** Fetches now (or joins the fetch already running). True on success. */
+  /**
+   * Fetches now (or joins the fetch already running). True on success. Within the timing's
+   * `floorMs` of the last fetch it fetches nothing and answers how that one went.
+   */
   refresh(): Promise<boolean> {
+    const { floorMs = 0 } = this.timing();
+    const { fetchedAt, errorAt = 0 } = this.current;
+    if (!this.inFlight && floorMs > 0 && this.now() - Math.max(fetchedAt ?? 0, errorAt) < floorMs) {
+      return Promise.resolve(fetchedAt !== undefined && fetchedAt >= errorAt);
+    }
     this.inFlight ??= this.run().finally(() => {
       this.inFlight = undefined;
     });

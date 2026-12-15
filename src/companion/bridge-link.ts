@@ -127,7 +127,10 @@ export class BridgeLink {
     return this.post("/v1/companion/config-result", { pid, requestId, ...result });
   }
 
-  /** Returns the account's usage (Kiro's getUsage result) to the bridge that asked for it. */
+  /**
+   * Returns the account's usage to the bridge that asked for it: Kiro's getUsage result, or in VS
+   * Code the parts of Copilot's quota the deck shows.
+   */
   usageResult(pid: number, requestId: string, result: CompanionUsageResult): Promise<boolean> {
     return this.post("/v1/companion/usage-result", { pid, requestId, ...result });
   }
@@ -193,7 +196,7 @@ export class BridgeLink {
   }
 }
 
-/** Who holds a command stream: one companion, in one Kiro window with these workspace folders. */
+/** Who holds a command stream: one companion, in one Kiro window with these workspace folders, or in a VS Code window. */
 export type CompanionHello = CompanionInfo;
 
 function jsonHeaders(body: string): Record<string, string | number> {
@@ -212,6 +215,7 @@ export function parseCommand(line: string): CompanionCommand | undefined {
       value?: unknown;
       tty?: unknown;
       pids?: unknown;
+      ask?: unknown;
     };
     if (value.kind === "focus" && bounded(value.sessionId, 160)) return { kind: "focus", sessionId: value.sessionId };
     if (value.kind === "terminal") {
@@ -229,6 +233,7 @@ export function parseCommand(line: string): CompanionCommand | undefined {
       return { kind: "set_config", requestId: value.requestId, sessionId: value.sessionId, configId: value.configId, value: value.value };
     }
     if (value.kind === "usage" && bounded(value.requestId, 80)) return { kind: "usage", requestId: value.requestId };
+    if (value.kind === "copilot-usage" && bounded(value.requestId, 80)) return { kind: "copilot-usage", requestId: value.requestId, ask: value.ask === true };
     // Claude Code's session IDs are UUIDs; nothing else goes into the link.
     if (value.kind === "claude-session" && typeof value.sessionId === "string" && /^[0-9A-Za-z-]{1,80}$/.test(value.sessionId)) {
       return { kind: "claude-session", sessionId: value.sessionId };

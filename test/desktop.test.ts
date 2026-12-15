@@ -24,6 +24,12 @@ describe("desktop commands", () => {
     expect(openFile("/r.html", "linux")).toEqual({ cmd: "xdg-open", args: ["/r.html"] });
   });
 
+  it("opens with the plugin's own kd-hook on Windows when it has one: no PowerShell start", () => {
+    const kdHook = "C:\\plugin\\setup\\hooks\\bin\\windows-amd64\\kd-hook.exe";
+    expect(openFile("C:\\r & d.html", "win32", kdHook)).toEqual({ cmd: kdHook, args: ["_open", "C:\\r & d.html"] });
+    expect(openFile("/r.html", "darwin", kdHook)).toEqual({ cmd: "/usr/bin/open", args: ["/r.html"] });
+  });
+
   it("shows a toast on Windows with the text in the environment", () => {
     const step = notification({ title: "Kiro: shop", message: "'; Remove-Item C:\\ #", tag: "ki-deck-sess_1", sound: "Glass" }, "win32")!;
     expect(step.cmd).toMatch(/WindowsPowerShell\\v1\.0\\powershell\.exe$/);

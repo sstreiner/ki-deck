@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Bridge, bridgePaths, LOCKDOWN_REASON } from "../src/bridge";
+import { CompanionRoutes, type CompanionRoutesDeps } from "../src/bridge/companion-routes";
 import { Companions, type CompanionCommand, type CompanionInfo } from "../src/bridge/companions";
 import { silentLogger } from "../src/bridge/logger";
 import { kiroWorkspaceKey } from "../src/bridge/paths";
@@ -147,12 +148,12 @@ async function openWindow(bridgeLink: BridgeLink, hello: CompanionInfo) {
   let opened = false;
   const close = bridgeLink.commands(hello, { onOpen: () => void (opened = true), onCommand: (c) => void received.push(c), onClose: () => undefined });
   await waitFor(() => (opened ? true : undefined));
-  let answered = 0;
-  /** Waits for the next usage command and posts `result` for it. */
-  const answer = async (result: { ok: boolean; result?: unknown; error?: string }) => {
-    const command = await waitFor(() => received.filter((c) => c.kind === "usage")[answered]);
-    answered++;
-    return bridgeLink.usageResult(hello.pid, (command as Extract<CompanionCommand, { kind: "usage" }>).requestId, result);
+  const answered = { usage: 0, "copilot-usage": 0 };
+  /** Waits for the next usage (or Copilot usage) command and posts `result` for it. */
+  const answer = async (result: { ok: boolean; result?: unknown; error?: string }, kind: "usage" | "copilot-usage" = "usage") => {
+    const command = await waitFor(() => received.filter((c) => c.kind === kind)[answered[kind]]);
+    answered[kind]++;
+    return bridgeLink.usageResult(hello.pid, (command as { requestId: string }).requestId, result);
   };
   return { received, close, answer };
 }
@@ -241,6 +242,90 @@ describe("credits through a Kiro window", () => {
       await cliBridge.stop();
       rmSync(cliHome, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Copilot's limits through a VS Code window", () => {
+  const VSCODE = { version: "0.11.0", folders: [], features: ["copilot-usage" as const], app: "vscode" as const };
+  /** The parts of `/copilot_internal/user` a companion in VS Code posts (copilot.ts). */
+  const QUOTA = {
+    login: "me",
+    copilot_plan: "business",
+    token_based_billing: true,
+    quota_reset_date: "2027-01-01",
+    quota_snapshots: { premium_interactions: { entitlement: 22000, credits_used: 4400, unlimited: false, token_based_billing: true } },
+  };
+
+  it("reads the quota from the newest VS Code window, and lists it in /v1/health", async () => {
+    const kiro = await openWindow(link, { pid: 6201, version: "0.10.0", folders: ["/Users/me/shop"], features: ["usage", "claude-session"] });
+    const older = await openWindow(link, { pid: 6202, ...VSCODE });
+    const newest = await openWindow(link, { pid: 6203, ...VSCODE });
+    await waitFor(() => (bridge.companions.list().length === 3 ? true : undefined));
+
+    const read = bridge.limitMonitors.copilot.refresh();
+    expect(await newest.answer({ ok: true, result: QUOTA }, "copilot-usage")).toBe(true);
+    expect(await read).toBe(true);
+    expect(bridge.limitsOf("copilot").limits).toMatchObject({ plan: "Business", windows: [{ label: "AI credits", used: 44, limit: 220, percent: 20 }] });
+    // Nothing on this deck has seen Copilot: the window may not ask the user for the sign-in.
+    expect(newest.received).toEqual([{ kind: "copilot-usage", requestId: expect.stringMatching(/^usage-/), ask: false }]);
+    expect(older.received).toEqual([]);
+    expect(kiro.received).toEqual([]);
+    const health = await healthOf(paths.socket);
+    expect(health.copilotSource).toBe("vscode");
+    expect(health.companions).toEqual([
+      { host: 6201, version: "0.10.0" },
+      { host: 6202, version: "0.11.0", app: "vscode" },
+      { host: 6203, version: "0.11.0", app: "vscode" },
+    ]);
+
+    // An answer that says no is the answer of every window (one sign-in, one OK): the older one
+    // is not asked the same question.
+    const refused = bridge.limitMonitors.copilot.refresh();
+    await newest.answer({ ok: false, error: "waiting for your OK in VS Code to read Copilot's limits with your GitHub sign-in" }, "copilot-usage");
+    expect(await refused).toBe(false);
+    expect(bridge.limitsOf("copilot").error).toContain("waiting for your OK in VS Code");
+    expect(older.received).toEqual([]);
+
+    // A window that goes away without answering hands the request on.
+    const handedOn = bridge.limitMonitors.copilot.refresh();
+    await waitFor(() => (newest.received.length === 3 ? true : undefined));
+    newest.close();
+    await older.answer({ ok: true, result: QUOTA }, "copilot-usage");
+    expect(await handedOn).toBe(true);
+    older.close();
+    kiro.close();
+    await waitFor(() => (bridge.companions.list().length === 0 ? true : undefined));
+  });
+
+  it("never sends a VS Code window a session's commands, even for a folder it has open", () => {
+    const companions = new Companions();
+    const toKiro: CompanionCommand[] = [];
+    const toVsCode: CompanionCommand[] = [];
+    const removeKiro = companions.add({ pid: 3001, version: "0.10.0", folders: ["/work"], features: ["usage", "claude-session"] }, (l) => toKiro.push(JSON.parse(l)));
+    const removeVsCode = companions.add({ pid: 3002, version: "0.11.0", folders: ["/work/api"], features: ["copilot-usage"], app: "vscode" }, (l) => toVsCode.push(JSON.parse(l)));
+    expect(companions.send("s1", "/work/api", { kind: "focus", sessionId: "s1" })).toBe(true);
+    expect(toKiro).toEqual([{ kind: "focus", sessionId: "s1" }]);
+    expect(companions.claim(3002, "s1")).toBe(false); // a VS Code window cannot own a session
+    expect(companions.listKiro().map((c) => c.pid)).toEqual([3001]);
+    removeKiro();
+    expect(companions.send("s2", "/work/api", { kind: "focus", sessionId: "s2" })).toBe(false);
+    expect(companions.supports("s2", "/work/api", "copilot-usage")).toBe(false);
+    expect(companions.canReportUsage()).toBe(false);
+    expect(companions.canReportCopilotUsage()).toBe(true);
+    expect(toVsCode).toEqual([]);
+    removeVsCode();
+  });
+
+  it("asks the bridge to read again when a VS Code window connects", () => {
+    let nudged = 0;
+    const routes = new CompanionRoutes({ companions: new Companions(), log: silentLogger, changed: () => undefined, copilotWindow: () => void nudged++ } as unknown as CompanionRoutesDeps);
+    const closeKiro = routes.connect({ pid: 3101, version: "0.10.0", folders: [], features: ["usage"] }, () => undefined);
+    expect(nudged).toBe(0);
+    const closeVsCode = routes.connect({ pid: 3102, ...VSCODE }, () => undefined);
+    expect(nudged).toBe(1);
+    expect(routes.connect({ pid: 3103, version: "0.11.0", folders: [], app: "other" }, () => undefined)).toBeDefined(); // an unknown app is a Kiro window
+    closeKiro?.();
+    closeVsCode?.();
   });
 });
 

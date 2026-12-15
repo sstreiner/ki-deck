@@ -6,9 +6,11 @@
 //   rate limits. A local command: no model call, no cost, no turn. The `claude` on the PATH, else
 //   the copy an editor's Claude Code extension ships (VS Code, Kiro, Cursor, ...). It runs with
 //   KI_DECK_PROBE set, so kd-hook keeps its session off the deck.
-// - GitHub Copilot: `gh api /copilot_internal/user`, the endpoint Copilot's own clients read their
-//   quota from. Private (docs/MAINTAINING.md lists it); `usage.copilot` turns it off. gh's active
-//   account, or `usage.copilotAccount`, whose token gh hands to itself through the environment.
+// - GitHub Copilot: `/copilot_internal/user`, the endpoint Copilot's own clients read their quota
+//   from. Private (docs/MAINTAINING.md lists it); `usage.copilot` turns it off. Read first by the
+//   companion in a VS Code window with VS Code's own GitHub sign-in (the token stays in VS Code,
+//   only the numbers come back), else by `gh api`: gh's active account, or `usage.copilotAccount`,
+//   whose token gh hands to itself through the environment (that one is read through gh only).
 
 import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -70,7 +72,13 @@ export function parseClaudeUsage(stdout: string): AgentLimits {
     }
     const rate = record(record(o.usage_report).rate_limits);
     if (Array.isArray(rate.limits)) limits = rate.limits;
+    else if ("limits" in rate && rate.limits === null && limits === undefined) limits = null;
     if (o.type === "result" && o.is_error === true) failure = typeof o.result === "string" && o.result.trim() ? o.result.trim() : "Claude Code reported an error";
+  }
+  if (limits === null && !failure) {
+    // Claude Code could not load them (Anthropic's usage endpoint answered 429, say) and printed
+    // its last known text instead, which may be from a window that has already reset.
+    throw new Error("Claude Code could not load the plan limits just now (Anthropic refuses frequent reads); trying again in 5 minutes");
   }
   if (!Array.isArray(limits)) {
     throw new Error(failure ? failure.split("\n")[0]!.slice(0, 200) : "Claude Code reported no plan limits (signed in with an API key?)");
@@ -214,17 +222,53 @@ export interface CopilotUsageOptions {
   find?: () => string | undefined;
   /** `usage.copilotAccount`: "" for gh's active account. */
   account: () => string;
+  /**
+   * The quota as a VS Code window's companion read it (`/copilot_internal/user`'s answer, cut to
+   * what parseCopilotUser reads), or undefined when no such window is open.
+   */
+  editor?: () => Promise<unknown> | undefined;
 }
 
-/** `gh api /copilot_internal/user`, under a second. */
+/** Copilot's quota through VS Code, else `gh api /copilot_internal/user`; each under a second. */
 export class CopilotUsageClient {
+  /** Who answered the last successful fetch, for /v1/health. */
+  source?: "vscode" | "gh";
+
   constructor(private readonly options: CopilotUsageOptions) {}
 
   async fetch(): Promise<AgentLimits> {
-    const gh = (this.options.find ?? findGh)();
-    if (!gh) throw new Error("GitHub CLI (gh) not found: install it and run gh auth login");
-    const env: Record<string, string> = { ...runEnv(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" };
     const account = this.options.account().trim();
+    let editorError: string | undefined;
+    // VS Code's sign-in is its own account, so a configured gh login is read through gh alone.
+    const fromEditor = account ? undefined : this.options.editor?.();
+    if (fromEditor) {
+      try {
+        const limits = parseCopilotUser(await fromEditor);
+        this.source = "vscode";
+        return limits;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        editorError = (message.includes("VS Code") ? message : `VS Code: ${message}`).slice(0, 200);
+      }
+    }
+    const gh = (this.options.find ?? findGh)();
+    if (!gh) {
+      if (editorError) throw new Error(editorError);
+      throw new Error("open VS Code with the ki-deck companion, or install the GitHub CLI (gh) and run gh auth login");
+    }
+    try {
+      const limits = await this.fromGh(gh, account);
+      this.source = "gh";
+      return limits;
+    } catch (err) {
+      // Both failed: VS Code's reason first, as that is the way most Copilot users have.
+      if (editorError) throw new Error(`${editorError}; ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
+  }
+
+  private async fromGh(gh: string, account: string): Promise<AgentLimits> {
+    const env: Record<string, string> = { ...runEnv(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" };
     if (account) {
       if (!GITHUB_LOGIN.test(account)) throw new Error(`usage.copilotAccount "${account.slice(0, 40)}" is not a GitHub login`);
       // gh's own token for that login, handed back to gh; never logged or kept.

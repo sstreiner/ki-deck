@@ -90,6 +90,8 @@ export interface Executables {
   terminalNotifier?: string;
   notifySend?: string;
   zenity?: string;
+  /** The plugin's own kd-hook (`ownKdHook` in setup.ts): on Windows it opens files and links. */
+  kdHook?: string;
 }
 
 export function findExecutables(platform: NodeJS.Platform = process.platform): Executables {

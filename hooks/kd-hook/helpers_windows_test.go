@@ -23,6 +23,17 @@ func TestIdlePrintsMilliseconds(t *testing.T) {
 	}
 }
 
+// Opening itself shows a window, so only the arguments are tested here.
+func TestOpenChecksItsArguments(t *testing.T) {
+	for _, args := range [][]string{{"_open"}, {"_open", ""}, {"_open", "a", "b"}} {
+		var out, errOut bytes.Buffer
+		s := &sys{args: args, getenv: func(string) string { return "" }, stdout: &out, stderr: &errOut}
+		if code := run(s); code != 1 || out.Len() != 0 || !strings.HasPrefix(errOut.String(), "usage:") {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q; want 1 and a usage line", args, code, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestDialogChecksItsArguments(t *testing.T) {
 	for _, args := range [][]string{{"_dialog"}, {"_dialog", "t", "m"}, {"_dialog", "t", "m", "0"}, {"_dialog", "t", "m", "soon"}} {
 		var out, errOut bytes.Buffer

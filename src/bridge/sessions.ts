@@ -132,6 +132,8 @@ export interface RegistryOptions {
   idleExpiryMs: () => number;
   isAlive: (pid: number) => boolean;
   onRemove?: (s: Session, reason: RemovalReason) => void;
+  /** A session appeared: through a hook event (its name), or a native prompt ("prompt"). */
+  onAdd?: (s: Session, by: string) => void;
   /** A tool call finished (PostToolUse). Denied calls never finish. */
   onToolDone?: (s: Session, call: ToolCall, now: number) => void;
   /** The user's home folder, which is no window's folder (windowFolder). Default: this user's. */
@@ -217,6 +219,7 @@ export class SessionRegistry {
     this.updateOrigin(s, meta, str(event.cwd));
     s.lastEvent = now;
     s.promptOnly = undefined;
+    if (!known) this.options.onAdd?.(s, name);
 
     switch (name) {
       case "UserPromptSubmit":
@@ -290,6 +293,7 @@ export class SessionRegistry {
       s = this.create(id, meta, now);
       this.updateOrigin(s, meta, cwd);
       s.promptOnly = true;
+      this.options.onAdd?.(s, "prompt");
     }
     s.lastEvent = now;
     return s;

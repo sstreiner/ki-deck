@@ -111,6 +111,22 @@ func TestUngatedCategoryPassesWithoutTheBridge(t *testing.T) {
 	}
 }
 
+// The Copilot hook file's entry for VS Code's Local harness has `exec: kd-hook _skip`; should a
+// Copilot runtime ever start it, it must not report the event a second time.
+func TestSkipNeverReports(t *testing.T) {
+	base := home(t, "shell\nwrite\nmcp\n")
+	stub := &bridgeStub{status: 200}
+	if r := runHook(t, base, stub, "_skip", "--agent", "copilot"); r != (result{0, "", ""}) {
+		t.Fatalf("got %+v", r)
+	}
+	if stub.dials != 0 {
+		t.Errorf("dialed %d times", stub.dials)
+	}
+	if _, err := os.Stat(filepath.Join(base, "logs", "kd-hook.log")); !os.IsNotExist(err) {
+		t.Errorf("left a trace line: %v", err)
+	}
+}
+
 // probeHook runs kd-hook as ki-deck's own usage check does: with KI_DECK_PROBE set.
 func probeHook(t *testing.T, base string, stub *bridgeStub, event string, args ...string) result {
 	t.Helper()

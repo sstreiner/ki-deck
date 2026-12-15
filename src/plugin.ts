@@ -12,7 +12,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bridge } from "./bridge";
-import { Setup } from "./bridge/setup";
+import { desktopOS } from "./bridge/desktop";
+import { ownKdHook, Setup } from "./bridge/setup";
 import { findExecutables, toolEnv } from "./bridge/system";
 import { installedCount, profileFor, switchWhenInstalled } from "./profiles";
 
@@ -26,17 +27,20 @@ const logger = {
   warn: (m: string) => log.warn(m),
   error: (m: string) => log.error(m),
 };
-const bridge = new Bridge({ version: VERSION, logger });
+const pluginDir = dirname(dirname(fileURLToPath(import.meta.url))); // <uuid>.sdPlugin/bin/plugin.js
+const bins = findExecutables();
+const kdHook = ownKdHook(pluginDir, desktopOS(), process.arch);
+const bridge = new Bridge({ version: VERSION, logger, bins: { ...bins, ...(kdHook ? { kdHook } : {}) } });
 
 // A packaged plugin (dist/*.streamDeckPlugin) carries the Kiro side in its setup/ folder and
 // offers to install it; one linked from the repo has none and never asks (src/bridge/setup.ts).
 const setup = new Setup({
-  pluginDir: dirname(dirname(fileURLToPath(import.meta.url))), // <uuid>.sdPlugin/bin/plugin.js
+  pluginDir,
   base: bridge.paths.base,
   home: homedir(),
   log: logger,
   env: toolEnv(),
-  bins: findExecutables(),
+  bins,
 });
 
 streamDeck.actions.registerAction(new SessionTile(bridge));

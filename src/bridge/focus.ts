@@ -167,7 +167,7 @@ function planByPath(s: Session, ideRoots: string[], bins: Executables, transcrip
   if (s.surface === "deck") {
     if (transcript) {
       if (kiro) plans.push([{ cmd: kiro, args: [transcript] }]);
-      plans.push([openFile(transcript, os)]);
+      plans.push([openFile(transcript, os, bins.kdHook)]);
     }
     return plans;
   }
@@ -200,7 +200,7 @@ function planByPath(s: Session, ideRoots: string[], bins: Executables, transcrip
 function planEditorByPath(s: Session, bins: Executables, os: "win32" | "linux", withLink: boolean): FocusPlan {
   const inKiro = s.origin.bundle === KIRO_BUNDLE;
   const app = inKiro ? bins.kiroApp : bins.vscodeApp;
-  const link = withLink && s.agent === "claude" ? openFile(claudeSessionLink(inKiro ? "kiro" : "vscode", s.id), os) : undefined;
+  const link = withLink && s.agent === "claude" ? openFile(claudeSessionLink(inKiro ? "kiro" : "vscode", s.id), os, bins.kdHook) : undefined;
   const folder = windowFolder(s.origin.project, homedir());
   const plans: FocusPlan = [];
   if (app && folder) plans.push([{ cmd: app, args: [folder] }, ...(link ? [{ ...link, delayMs: LINK_DELAY_MS }] : [])]);

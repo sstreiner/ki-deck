@@ -52,6 +52,8 @@ export function windows(home, env) {
   const programFiles = env.ProgramFiles || "C:\\Program Files";
   // Kiro installs for the user (the default) or for all users.
   const kiroDirs = [join(local, "Programs", "Kiro"), join(programFiles, "Kiro")];
+  // VS Code too: per user (the default) or for all users.
+  const codeDirs = [join(local, "Programs", "Microsoft VS Code"), join(programFiles, "Microsoft VS Code")];
   const streamDeckExe = join(programFiles, "Elgato", "StreamDeck", "StreamDeck.exe");
   const streamDeckData = join(roaming, "Elgato", "StreamDeck");
 
@@ -107,6 +109,11 @@ export function windows(home, env) {
     // Kiro's `kiro` command (bin\kiro.cmd), also when it is not on the PATH.
     bundledKiro() {
       return kiroDirs.map((dir) => join(dir, "bin", "kiro.cmd")).find((cmd) => existsSync(cmd));
+    },
+
+    // VS Code's `code` command (bin\code.cmd), also when it is not on the PATH.
+    bundledCode() {
+      return codeDirs.map((dir) => join(dir, "bin", "code.cmd")).find((cmd) => existsSync(cmd));
     },
 
     pluginsDir: join(streamDeckData, "Plugins"),

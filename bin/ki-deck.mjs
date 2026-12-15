@@ -25,6 +25,8 @@ const HOOK_FILE = join(HOME, ".kiro", "hooks", "ki-deck.json");
 const CLAUDE_PLUGIN_DIR = join(HOME, ".claude", "skills", "ki-deck");
 const COPILOT_HOOK_FILE = join(process.env.COPILOT_HOME || join(HOME, ".copilot"), "hooks", "ki-deck.json");
 const KIRO_EXTENSIONS = join(HOME, ".kiro", "extensions");
+/** Where VS Code keeps the companion (0.11.0 or later), which reads Copilot's limits there. */
+const VSCODE_EXTENSIONS = join(HOME, ".vscode", "extensions");
 const PLUGIN_UUID = "net.streiner.ki-deck";
 const COMPANION_ID = "sstreiner.ki-deck-companion";
 const CATEGORIES = ["shell", "write", "mcp"];
@@ -42,6 +44,8 @@ const SD_PROFILES = WIN ? join(ROAMING, "Elgato", "StreamDeck", "ProfilesV3") : 
 const KIRO_DIRS = [join(LOCAL, "Programs", "Kiro"), join(PROGRAM_FILES, "Kiro")];
 const SD_APP = "/Applications/Elgato Stream Deck.app";
 const KIRO_APPS = ["/Applications/Kiro.app", join(HOME, "Applications", "Kiro.app")];
+const VSCODE_DIRS = [join(LOCAL, "Programs", "Microsoft VS Code"), join(PROGRAM_FILES, "Microsoft VS Code")];
+const VSCODE_APPS = ["/Applications/Visual Studio Code.app", join(HOME, "Applications", "Visual Studio Code.app")];
 /** The uninstaller app the macOS installer package puts there (scripts/pkg/build.mjs). */
 const UNINSTALLER_APP = join(HOME, "Applications", "Uninstall ki-deck.app");
 /** Every folder the installer may link the command into (scripts/install/). */
@@ -64,7 +68,12 @@ const USAGE = `Usage: ki-deck <command>
   deck <command>                Deck sessions: Kiro sessions Stream Deck runs and controls
                                 (model, effort, autopilot, stop, approvals). See: deck help
   report [--days N] [--no-open] Write the activity report (HTML, last 30 days) and open it
-  push [status|test]            Push notifications to your phone: show the setting, or send a test`;
+  debug-report [--no-open]      Write a file to send when something does not work: checks,
+                                versions, settings and logs, without prompts or credentials
+  push [status|test]            Push notifications to your phone: show the setting, or send a test
+
+Something does not work? Run ki-deck doctor; still stuck, ki-deck debug-report writes one file
+to send (checks, versions, settings, the logs of the hooks, the plugin and every install).`;
 
 const DECK_USAGE = `Usage: ki-deck deck <command>
 
@@ -97,7 +106,9 @@ function die(message) {
 }
 
 /** @param {string} text */
-const say = (text) => process.stdout.write(`${text}\n`);
+const say = (text) => sink(`${text}\n`);
+/** Where `say` writes: the terminal, or the debug report while it records doctor. */
+let sink = (/** @type {string} */ text) => void process.stdout.write(text);
 
 // ---- Shared rules (the same as src/bridge/endpoint.ts and src/bridge/paths.ts) -------------
 
@@ -336,13 +347,49 @@ function kiroCli(args) {
     const kiro = kiroCommand();
     return kiro !== undefined && spawnSync(kiro, args, { stdio: "ignore", env: appEnv(), timeout: 120_000 }).status === 0;
   }
-  const exe = kiroExe();
+  return electronCli(kiroExe(), args);
+}
+
+/**
+ * VS Code's command line, as kiroCli: `code` (or the launcher inside Visual Studio Code.app) on
+ * macOS, Code.exe with its cli.js on Windows. True when it succeeded.
+ * @param {string[]} args
+ */
+function codeCli(args) {
+  if (!WIN) {
+    const code = which("code", VSCODE_APPS.map((app) => join(app, "Contents", "Resources", "app", "bin", "code")));
+    return code !== undefined && spawnSync(code, args, { stdio: "ignore", env: appEnv(), timeout: 120_000 }).status === 0;
+  }
+  return electronCli(VSCODE_DIRS.map((d) => join(d, "Code.exe")).find((p) => existsSync(p)), args);
+}
+
+/**
+ * What an editor's .cmd launcher runs on Windows: its exe as Node with its cli.js. Kiro keeps
+ * cli.js next to Kiro.exe; VS Code in a folder named after its build (`<dir>\c1c08d4bc3\resources`).
+ * @param {string | undefined} exe
+ * @param {string[]} args
+ */
+function electronCli(exe, args) {
   if (!exe) return false;
-  const cli = join(exe, "..", "resources", "app", "out", "cli.js");
+  const dir = dirname(exe);
+  const inApp = (/** @type {string} */ d) => join(d, "resources", "app", "out", "cli.js");
+  const builds = readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => inApp(join(dir, e.name)))
+    .filter((p) => existsSync(p))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  const cli = existsSync(inApp(dir)) ? inApp(dir) : builds[0];
+  if (!cli) return false;
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.VSCODE_DEV;
   return spawnSync(exe, [cli, ...args], { stdio: "ignore", env, windowsHide: true, timeout: 120_000 }).status === 0;
+}
+
+/** The newest companion version in an editor's extensions folder, "" when it has none. @param {string} dir */
+function companionIn(dir) {
+  const names = (existsSync(dir) ? readdirSync(dir) : []).filter((d) => d.startsWith(`${COMPANION_ID}-`));
+  return names.map((d) => d.slice(COMPANION_ID.length + 1).replace(/-.*$/, "")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1) ?? "";
 }
 
 /**
@@ -572,8 +619,10 @@ function copilotHooksAreOurs() {
 }
 
 /**
- * The programs a Claude Code or Copilot hook file of ki-deck starts: `command` (Claude Code's exec
- * form) or the quoted program of `bash` / `powershell` (Copilot), for the one this OS runs.
+ * The programs a Claude Code or Copilot hook file of ki-deck starts: the program itself where it
+ * is started directly (Claude Code's `command` with `args`, Copilot's `exec`; the shell line of
+ * Copilot's entry for VS Code's Local harness starts the same one), else the quoted program of a
+ * shell line (`bash` / `powershell` of older Copilot files, for the one this OS runs).
  * @param {string} json
  */
 export function agentHookPrograms(json) {
@@ -585,6 +634,11 @@ export function agentHookPrograms(json) {
     if (typeof h !== "object" || h === null) return;
     const hook = /** @type {Record<string, unknown>} */ (h);
     if (Array.isArray(hook.hooks)) hook.hooks.forEach(add); // Claude Code: matcher groups
+    const direct = Array.isArray(hook.args) ? [hook.exec, hook.command].find((v) => typeof v === "string" && v.includes("kd-hook")) : undefined;
+    if (typeof direct === "string") {
+      programs.add(direct); // a path, unquoted, spaces and all
+      return;
+    }
     const line = [hook.command, WIN ? hook.powershell : hook.bash].find((v) => typeof v === "string" && v.includes("kd-hook"));
     if (typeof line !== "string") return;
     programs.add(/"([^"]+)"/.exec(line)?.[1] ?? line.split(" ")[0] ?? "");
@@ -669,8 +723,9 @@ async function cmdDoctor() {
       if (running === newest) pass(`${where} runs the current companion`);
       else warn(`${where} runs companion ${running || "0.2.0 or older"}, so its prompts, chat focus or context use may not reach the deck. Reload it: Command Palette -> Developer: Reload Window`);
     }
-    if (h && Array.isArray(h.companions)) {
-      if (h.companions.length > 0) pass(`${h.companions.length} Kiro window(s) linked to the bridge: Session keys open their chat and show context use`);
+    const kiroWindows = h && Array.isArray(h.companions) ? h.companions.filter((/** @type {{ app?: string }} */ c) => c.app !== "vscode") : undefined;
+    if (kiroWindows) {
+      if (kiroWindows.length > 0) pass(`${kiroWindows.length} Kiro window(s) linked to the bridge: Session keys open their chat and show context use`);
       else warn("no Kiro window linked to the bridge: reload open Kiro windows (Command Palette -> Developer: Reload Window)");
     }
     if (h && Array.isArray(h.noHooks) && h.noHooks.length) {
@@ -727,6 +782,24 @@ async function cmdDoctor() {
     }
   }
 
+  // Copilot's limits for the Usage key: through the companion in VS Code, else gh.
+  const vscodeCompanion = companionIn(VSCODE_EXTENSIONS);
+  const ghExe = which("gh", WIN ? [join(PROGRAM_FILES, "GitHub CLI", "gh.exe")] : []);
+  if (vscodeCompanion || existsSync(COPILOT_HOOK_FILE)) {
+    say("GitHub Copilot's limits");
+    if (vscodeCompanion) pass(`companion extension installed in VS Code (${COMPANION_ID} ${vscodeCompanion}): it reads them with VS Code's GitHub sign-in`);
+    else warn(`companion extension not in VS Code, which reads them without gh: run the installer${ghExe ? "" : ", or install gh and run gh auth login"}`);
+    if (ghExe) pass(`gh: ${ghExe} (used when no VS Code window can read them, and for usage.copilotAccount)`);
+    const vscodeWindows = h && Array.isArray(h.companions) ? h.companions.filter((/** @type {{ app?: string }} */ c) => c.app === "vscode").length : undefined;
+    if (vscodeCompanion && vscodeWindows !== undefined) {
+      if (vscodeWindows > 0) pass(`${vscodeWindows} VS Code window(s) linked to the bridge`);
+      else warn(`no VS Code window linked to the bridge: open VS Code, or reload its windows (Command Palette -> Developer: Reload Window)${ghExe ? "; until then gh reads them" : ""}`);
+    }
+    const copilot = h?.limits?.copilot;
+    if (copilot?.error) warn(`last reading failed: ${copilot.error}`);
+    else if (copilot?.at) pass(`read ${h?.copilotSource === "vscode" ? "through VS Code" : "with gh"} at ${copilot.at}`);
+  }
+
   say("ki-deck");
   if (WIN) {
     if (existsSync(BASE)) pass(BASE);
@@ -780,7 +853,7 @@ async function cmdDoctor() {
   else if (push) pass(`push notifications: ${push}`);
 
   say("");
-  say(fails === 0 ? "No blocking problems." : `${fails} blocking problem(s).`);
+  say(fails === 0 ? "No blocking problems." : `${fails} blocking problem(s). Cannot fix it? Run ki-deck debug-report and send the file it writes.`);
   return fails === 0 ? 0 : 1;
 }
 
@@ -1194,6 +1267,7 @@ async function cmdUninstall(args) {
   const fromPkg = !linked && existsSync(PLUGIN_DIR) && hasPkgReceipt();
   const uninstaller = uninstallerIsOurs();
   const companion = existsSync(KIRO_EXTENSIONS) && readdirSync(KIRO_EXTENSIONS).some((d) => d.startsWith(`${COMPANION_ID}-`));
+  const vscodeCompanion = companionIn(VSCODE_EXTENSIONS) !== "";
   const claude = claudePluginIsOurs();
   const copilot = copilotHooksAreOurs();
   say("This removes:");
@@ -1208,6 +1282,7 @@ async function cmdUninstall(args) {
   if (entry) say("  the Windows installer's entry in Settings > Apps, and its uninstaller");
   if (uninstaller) say(`  ${UNINSTALLER_APP}`);
   if (companion) say("  the Kiro companion extension");
+  if (vscodeCompanion) say("  the companion extension in VS Code");
   if (!yes && !(await confirm("Continue?"))) {
     say("Nothing changed.");
     return 0;
@@ -1232,6 +1307,10 @@ async function cmdUninstall(args) {
   if (companion) {
     if (kiroCli(["--uninstall-extension", COMPANION_ID])) say("Companion extension removed. Reload open Kiro windows to drop it.");
     else say(`Remove the companion extension in Kiro's Extensions view (${COMPANION_ID}).`);
+  }
+  if (vscodeCompanion) {
+    if (codeCli(["--uninstall-extension", COMPANION_ID])) say("Companion extension removed from VS Code. Reload open VS Code windows to drop it.");
+    else say(`Remove the companion extension in VS Code's Extensions view (${COMPANION_ID}).`);
   }
   if (WIN) removeFromUserPath();
   if (entry) removeInstallerEntry(entry);
@@ -1314,6 +1393,389 @@ async function cmdDeck(args) {
   }
 }
 
+// ---- Debug report ----------------------------------------------------------------------------
+
+/** The last `n` lines of a text file, "" when it cannot be read. @param {string} path @param {number} n */
+function tail(path, n) {
+  const lines = readText(path).replace(/\r\n/g, "\n").trimEnd().split("\n");
+  return lines.slice(-n).join("\n");
+}
+
+/** Files in `dir` whose names match, newest first. @param {string} dir @param {RegExp} pattern */
+function newestFiles(dir, pattern) {
+  try {
+    return readdirSync(dir)
+      .filter((n) => pattern.test(n))
+      .map((n) => ({ path: join(dir, n), mtime: statSync(join(dir, n)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+      .map((f) => f.path);
+  } catch {
+    return [];
+  }
+}
+
+/** Lines of a JSON or JSONC settings file that mention `pattern`, as written. @param {string} path @param {RegExp} pattern */
+function settingsLines(path, pattern) {
+  if (!existsSync(path)) return `${path}: none`;
+  const lines = readText(path).split(/\r?\n/).filter((l) => pattern.test(l));
+  return `${path}:\n${lines.length ? lines.map((l) => `  ${l.trim()}`).join("\n") : "  (no matching settings)"}`;
+}
+
+/**
+ * config.json without what belongs to its owner alone: the push target keeps only its provider
+ * and server. @param {string} text
+ */
+export function redactConfig(text) {
+  try {
+    const config = JSON.parse(text);
+    const push = config?.notifications?.push;
+    if (push && typeof push === "object") {
+      let host = "";
+      try {
+        host = new URL(String(push.url)).host;
+      } catch {
+        // no url: Pushover
+      }
+      config.notifications.push = { provider: push.provider, ...(host ? { host } : {}), credentials: "<removed>" };
+    }
+    return JSON.stringify(config, null, 2);
+  } catch {
+    return "(not valid JSON)";
+  }
+}
+
+/**
+ * The whole report, last: the home folder as ~, and the value of any field that names a token,
+ * key or password removed, wherever a log or settings file may have one.
+ * @param {string} text @param {string} home
+ */
+export function redactReport(text, home) {
+  let out = text;
+  if (home.length > 3) {
+    const variants = [...new Set([home, home.replace(/\\/g, "/"), home.replace(/\\/g, "\\\\")])];
+    for (const v of variants) out = out.replace(new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), WIN ? "gi" : "g"), "~");
+  }
+  return out
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/g, "$1 <removed>")
+    .replace(/\b(gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|tk_[A-Za-z0-9]{20,})/g, "<removed>")
+    .replace(/("?(?:token|password|secret|api[_-]?key|authorization|access[_-]?token|user[_-]?key)"?\s*[:=]\s*"?)(?!<removed>)[^"\s,}]+/gi, "$1<removed>");
+}
+
+/** Lines that may quote what a user typed or a tool got; left out of everything the report copies from other programs' logs. */
+const MAY_QUOTE_INPUT = /"prompt"|tool_?input|toolArgs|"input"|"arguments"/i;
+
+/**
+ * What the Copilot runtime recorded of its hooks, from its newest sessions' events.jsonl: per
+ * hook type how often it ran, failed and took, and the warnings that name hooks. Only names,
+ * counts, times and error messages; never a hook's input or output (prompts, tool calls).
+ * No hook at all in a session that had turns means ki-deck's hooks were not loaded for it.
+ * @param {string} copilotHome
+ */
+export function copilotHookRecord(copilotHome) {
+  const root = join(copilotHome, "session-state");
+  const dirs = newestFiles(root, /^[0-9a-f-]{36}$/);
+  if (!dirs.length) return `${root}: ${existsSync(root) ? "no sessions" : "missing (no Copilot runtime session on this computer yet)"}`;
+  const out = [`${root}: ${dirs.length} session(s), the newest 5:`];
+  for (const dir of dirs.slice(0, 5)) {
+    const file = join(dir, "events.jsonl");
+    if (!existsSync(file)) {
+      out.push(`  ${basename(dir)}  ${new Date(statSync(dir).mtimeMs).toISOString()}  no events (opened, nothing sent)`);
+      continue;
+    }
+    /** @type {Map<string, number>} */
+    const started = new Map();
+    /** @type {Record<string, { runs: number, failed: number, ms: number[], errors: Set<string> }>} */
+    const byType = {};
+    /** @type {string[]} */
+    const warnings = [];
+    let events = 0;
+    let turns = 0;
+    let first = "";
+    let last = "";
+    for (const line of readText(file).split("\n")) {
+      if (!line) continue;
+      events++;
+      // Only the events read below are parsed: the others hold the conversation.
+      let type = /^\{"type":"([^"]+)"/.exec(line)?.[1];
+      try {
+        type ??= JSON.parse(line).type;
+      } catch {
+        // a cut line
+      }
+      if (!type || !/^(hook\.start|hook\.end|session\.warning|session\.error|user\.message|session\.start)$/.test(type)) continue;
+      try {
+        const e = JSON.parse(line);
+        first ||= e.timestamp ?? "";
+        last = e.timestamp ?? last;
+        const d = e.data ?? {};
+        if (type === "user.message") turns++;
+        else if (type === "hook.start") started.set(d.hookInvocationId, Date.parse(e.timestamp));
+        else if (type === "hook.end") {
+          const t = (byType[d.hookType] ??= { runs: 0, failed: 0, ms: [], errors: new Set() });
+          t.runs++;
+          const since = started.get(d.hookInvocationId);
+          if (since !== undefined) t.ms.push(Date.parse(e.timestamp) - since);
+          if (!d.success) {
+            t.failed++;
+            if (t.errors.size < 2 && d.error?.message) t.errors.add(String(d.error.message).replace(/\s+/g, " ").slice(0, 200));
+          }
+        } else if ((type === "session.warning" || type === "session.error") && /hook/i.test(String(d.message)) && warnings.length < 5) {
+          warnings.push(`    ${type.slice(8)}: ${String(d.message).replace(/\s+/g, " ").slice(0, 300)}`);
+        }
+      } catch {
+        // a cut line
+      }
+    }
+    out.push(`  ${basename(dir)}  ${first || "?"} .. ${last || "?"}  ${events} events, ${turns} prompt(s)`);
+    const types = Object.entries(byType);
+    if (!types.length) out.push(turns ? "    no hook ran: ki-deck's hooks were not loaded for this session" : "    no hook ran");
+    for (const [type, t] of types) {
+      const ms = [...t.ms].sort((a, b) => a - b);
+      const median = ms.length ? `, median ${ms[ms.length >> 1]} ms, max ${ms[ms.length - 1]} ms` : "";
+      out.push(`    ${type}: ${t.runs} run(s), ${t.failed} failed${median}${[...t.errors].map((m) => `\n      error: ${m}`).join("")}`);
+    }
+    out.push(...warnings);
+  }
+  return out.join("\n");
+}
+
+/**
+ * VS Code's own log lines about hooks and harnesses, from its newest log folders that hold a
+ * window: the agent host's (the Copilot harness: sessions it opened, hook files it could not
+ * load) and the Copilot extension's (the Local harness runs hooks through its [HookExecutor]).
+ */
+function vscodeHookLog() {
+  const root = WIN ? join(ROAMING, "Code", "logs") : join(HOME, "Library", "Application Support", "Code", "logs");
+  const dirs = newestFiles(root, /^\d{8}T\d{6}$/)
+    .filter((d) => existsSync(join(d, "agenthost.log")) || existsSync(join(d, "window1")))
+    .slice(0, 2);
+  if (!dirs.length) return `${root}: no logs of a VS Code window`;
+  const out = [];
+  for (const dir of dirs) {
+    const windows = newestFiles(dir, /^window\d+$/);
+    const files = [join(dir, "agenthost.log"), ...windows.flatMap((w) => newestFiles(join(w, "exthost", "GitHub.copilot-chat"), /\.log$/))];
+    for (const file of files.filter((f) => existsSync(f))) {
+      const lines = readText(file)
+        .split(/\r?\n/)
+        .filter((l) => /hook|harness|Session opened/i.test(l) && !MAY_QUOTE_INPUT.test(l))
+        .map((l) => l.slice(0, 300));
+      out.push(`--- ${file.slice(root.length + 1)}\n${lines.slice(-60).join("\n") || "(no lines about hooks or harnesses)"}`);
+    }
+  }
+  return out.join("\n");
+}
+
+/**
+ * Policies an organization set that decide which chat harness VS Code uses or which hooks may
+ * run: VS Code's (registry on Windows, managed preferences on macOS) and the Copilot runtime's
+ * policy folder.
+ */
+function managedPolicies() {
+  const out = [];
+  if (WIN) {
+    const reg = join(SYSTEM, "System32", "reg.exe");
+    for (const key of ["HKLM\\SOFTWARE\\Policies\\Microsoft\\VSCode", "HKCU\\SOFTWARE\\Policies\\Microsoft\\VSCode"]) {
+      const values = quiet(reg, ["query", key, "/s"]).split(/\r?\n/).filter((l) => /REG_/.test(l));
+      out.push(`${key}: ${values.length ? `\n${values.map((l) => `  ${l.trim()}`).join("\n")}` : "none"}`);
+    }
+  } else if (MAC) {
+    const plist = "/Library/Managed Preferences/com.microsoft.VSCode.plist";
+    out.push(`${plist}: ${existsSync(plist) ? `\n${quiet("defaults", ["read", plist.replace(/\.plist$/, "")])}` : "none"}`);
+  }
+  if (WIN) {
+    const copilotPolicies = join(process.env.ProgramData || "C:\\ProgramData", "GitHub", "Copilot", "policy.d");
+    out.push(`${copilotPolicies}: ${existsSync(copilotPolicies) ? readdirSync(copilotPolicies).join(", ") || "(empty)" : "none"}`);
+  }
+  return out.join("\n");
+}
+
+/** The version of VS Code that is installed, "" when none is found. */
+function vscodeVersion() {
+  if (MAC) return VSCODE_APPS.map(appVersion).find(Boolean) ?? "";
+  if (!WIN) return "";
+  for (const dir of VSCODE_DIRS) {
+    // The user installer keeps each build in a folder named after its commit.
+    const builds = newestFiles(dir, /^[0-9a-f]{10}$/).map((b) => join(b, "resources", "app", "package.json"));
+    for (const file of [...builds, join(dir, "resources", "app", "package.json")]) {
+      try {
+        return JSON.parse(readFileSync(file, "utf8")).version;
+      } catch {
+        // the next one
+      }
+    }
+  }
+  return "";
+}
+
+/**
+ * `ki-deck debug-report`: one text file with what it takes to tell why a session does not show
+ * up on the deck, or a setup failed, on someone else's computer: doctor's checks, the bridge's
+ * state, versions and hook settings of the agents, the hook files, kd-hook's trace (which hook
+ * ran, what it took the session for, what the bridge answered), and the logs of the plugin,
+ * Stream Deck, the companions and the installer. Prompts, commands and file contents are not in
+ * any of them (the activity log has only hashes, the trace only names); push credentials are
+ * removed and the home folder is written as ~.
+ * @param {string[]} args
+ */
+async function cmdDebugReport(args) {
+  for (const a of args) if (a !== "--no-open") die("usage: ki-deck debug-report [--no-open]");
+  /** @type {string[]} */
+  const parts = [];
+  /** @param {string} title @param {string} body */
+  const section = (title, body) => parts.push(`\n===== ${title} =====\n${body.trimEnd() || "(nothing)"}\n`);
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v, null, 2);
+
+  say("Collecting... (doctor, the plugin, the agents' settings, the logs)");
+  const kdEndpoint = existsSync(KD_HOOK) ? quiet(KD_HOOK, ["endpoint"]) : "";
+  parts.push(
+    [
+      "ki-deck debug report",
+      `created:   ${new Date().toISOString()} (local ${new Date().toString()})`,
+      `ki-deck:   ${readText(join(BASE, "VERSION")).trim() || "no version stamp"}; kd-hook ${existsSync(KD_HOOK) ? quiet(KD_HOOK, ["version"]) || "does not run" : "missing"}`,
+      `system:    ${process.platform} ${process.arch}, ${version()} ${release()}, Node.js ${process.versions.node}`,
+      `folder:    ${BASE}${process.env.KI_DECK_HOME ? " (KI_DECK_HOME)" : ""}`,
+      `bridge:    ${ENDPOINT}${kdEndpoint && kdEndpoint !== ENDPOINT ? `  MISMATCH: kd-hook talks to ${kdEndpoint}` : ""}`,
+    ].join("\n"),
+  );
+
+  // doctor, as the user would see it.
+  /** @type {string[]} */
+  const doctor = [];
+  const before = sink;
+  sink = (text) => void doctor.push(text);
+  try {
+    await cmdDoctor();
+  } catch (error) {
+    doctor.push(`doctor stopped: ${error instanceof Error ? error.message : String(error)}\n`);
+  } finally {
+    sink = before;
+  }
+  section("doctor", doctor.join(""));
+
+  const h = await health();
+  const sessions = h ? await bridge("GET", "/v1/sessions", undefined, 3000) : undefined;
+  section("Bridge (the plugin)", h ? `${json(h)}\n\nSessions it knows:\n${sessions?.text ?? "(no answer)"}` : "not running (Stream Deck closed, or the plugin did not start)");
+
+  const sd = WIN ? (existsSync(STREAM_DECK_EXE) ? installedVersion("Elgato Stream Deck") || "installed" : "not found") : MAC ? appVersion(SD_APP) || "not found" : "n/a";
+  const kiroIde = WIN ? (kiroExe() ? "installed" : "not found") : MAC ? KIRO_APPS.map(appVersion).find(Boolean) || "not found" : "n/a";
+  const claudeExe = which("claude", [join(HOME, ".local", "bin", WIN ? "claude.exe" : "claude")]);
+  const extensionsIn = (/** @type {string} */ dir) =>
+    (existsSync(dir) ? readdirSync(dir) : []).filter((n) => /^(anthropic\.claude-code|github\.copilot|sstreiner\.ki-deck-companion)/.test(n)).join("\n    ") || "(none of interest)";
+  const vscodeUser = WIN ? join(ROAMING, "Code", "User") : join(HOME, "Library", "Application Support", "Code", "User");
+  const managedClaude = WIN ? join(process.env.ProgramData || "C:\\ProgramData", "ClaudeCode", "managed-settings.json") : "/Library/Application Support/ClaudeCode/managed-settings.json";
+  const copilotHome = dirname(dirname(COPILOT_HOOK_FILE));
+  const hookSettings = /hook|harness|plugin|managed|strict|marketplace|disableAll/i;
+  section(
+    "Apps and agents",
+    [
+      `Stream Deck: ${sd}`,
+      `Kiro IDE: ${kiroIde}`,
+      `VS Code: ${vscodeVersion() || "not found"}`,
+      `Claude Code: ${claudeExe ? `${claudeExe} (${quiet(claudeExe, ["--version"]) || "version unknown"})` : "no claude command"}; ~/.claude ${existsSync(join(HOME, ".claude")) ? "exists" : "missing"}`,
+      `GitHub Copilot: ${copilotHome} ${existsSync(copilotHome) ? "exists" : "missing"}`,
+      `Extensions in VS Code:\n    ${extensionsIn(VSCODE_EXTENSIONS)}`,
+      `Extensions in Kiro:\n    ${extensionsIn(KIRO_EXTENSIONS)}`,
+      "",
+      "Settings that switch hooks or harnesses (matching lines only):",
+      settingsLines(join(vscodeUser, "settings.json"), /hook|harness|chat\.agent/i),
+      settingsLines(join(HOME, ".claude", "settings.json"), hookSettings),
+      settingsLines(managedClaude, hookSettings),
+      settingsLines(join(copilotHome, "settings.json"), hookSettings),
+      settingsLines(join(copilotHome, "config.json"), hookSettings),
+      "",
+      "Policies of an organization (harness, hooks):",
+      managedPolicies(),
+    ].join("\n"),
+  );
+
+  const listing = (/** @type {string} */ dir) => `${dir}: ${existsSync(dir) ? readdirSync(dir).join(", ") || "(empty)" : "missing"}`;
+  const claudeHooks = join(CLAUDE_PLUGIN_DIR, "hooks", "hooks.json");
+  section(
+    "Hook files",
+    [
+      listing(join(HOME, ".kiro", "hooks")),
+      listing(join(HOME, ".claude", "skills")),
+      listing(join(copilotHome, "hooks")),
+      ...[HOOK_FILE, claudeHooks, COPILOT_HOOK_FILE].map((f) => `\n--- ${f}\n${existsSync(f) ? readText(f) : "(missing)"}`),
+    ].join("\n"),
+  );
+
+  const run = join(BASE, "run");
+  const seen = newestFiles(run, /^seen-/).map((f) => `${basename(f)}  ${new Date(statSync(f).mtimeMs).toISOString()}`);
+  section("Hooks seen (the newest call per agent and surface)", seen.join("\n") || "no agent has called a hook yet");
+
+  const trace = join(BASE, "logs", "kd-hook.log");
+  const traced = [tail(`${trace}.1`, 300), tail(trace, 300)].filter(Boolean).join("\n").split("\n").slice(-300).join("\n");
+  section("kd-hook trace (newest last: agent, surface, mode, event, session, tool, harness, the bridge's answer, time)", traced || "no trace yet (kd-hook 0.15.1 or later writes it)");
+  section("Copilot's own record of its hooks (runtime sessions: runs, failures, times; no prompts)", copilotHookRecord(copilotHome));
+  section("VS Code's log lines about hooks and harnesses", vscodeHookLog());
+
+  /** @type {Record<string, number>} */
+  const counts = {};
+  const ledgers = newestFiles(join(BASE, "data"), /^events-\d{4}-\d{2}-\d{2}\.jsonl$/).slice(0, 2);
+  for (const file of ledgers) {
+    for (const line of readText(file).split("\n")) {
+      try {
+        const e = JSON.parse(line);
+        const key = `${basename(file).slice(7, 17)} ${e.agent ?? "kiro"} ${e.surface ?? "?"} ${e.event ?? "?"}`;
+        counts[key] = (counts[key] ?? 0) + 1;
+      } catch {
+        // a blank or cut line
+      }
+    }
+  }
+  section(
+    "Activity log (the two newest days: events per agent and surface, then today's last 60)",
+    `${Object.entries(counts)
+      .map(([k, n]) => `${String(n).padStart(6)}  ${k}`)
+      .join("\n")}\n\n${ledgers[0] ? tail(ledgers[0], 60) : ""}`,
+  );
+
+  for (const log of newestFiles(join(PLUGIN_DIR, "logs"), /\.log$/).slice(0, 3)) section(`Plugin log ${basename(log)}`, tail(log, 200));
+  const sdLogs = WIN ? join(ROAMING, "Elgato", "StreamDeck", "logs") : join(HOME, "Library", "Logs", "ElgatoStreamDeck");
+  const sdLines = newestFiles(sdLogs, /\.log$/)
+    .slice(0, 2)
+    .reverse()
+    .flatMap((f) => readText(f).split(/\r?\n/))
+    .filter((l) => l.includes(PLUGIN_UUID) || /ki-deck/i.test(l));
+  section("Stream Deck's log (lines about this plugin)", sdLines.slice(-100).join("\n"));
+  for (const t of companionTraces().slice(0, 3)) section(`Companion trace ${basename(t.file)}`, tail(t.file, 60));
+  for (const log of newestFiles(join(BASE, "logs"), /^(install|setup)-.*\.log$/).slice(0, 3)) section(`Installer ${basename(log)}`, tail(log, 250));
+  section("config.json (push credentials removed)", existsSync(join(BASE, "config.json")) ? redactConfig(readText(join(BASE, "config.json"))) : "none");
+
+  // Which of the programs involved run, with their PIDs (the trace names the harness by PID).
+  const agentProcess = /^(streamdeck|stream deck|kiro|kiro-cli|code|electron|copilot|copilot-runtime|claude|node)(\.exe)?$/i;
+  /** @type {Array<[string, string]>} name, PID */
+  const running = WIN
+    ? quiet(join(SYSTEM, "System32", "tasklist.exe"), ["/FO", "CSV", "/NH"])
+        .split(/\r?\n/)
+        .map((l) => l.split('","').map((c) => c.replace(/"/g, "")))
+        .filter(([name]) => name && agentProcess.test(name))
+        .map(([name, pid]) => [name ?? "", pid ?? ""])
+    : quiet("ps", ["-axo", "pid=,comm="])
+        .split("\n")
+        .map((l) => /^\s*(\d+)\s+(.*)$/.exec(l))
+        .filter((m) => m !== null && agentProcess.test(basename(m[2] ?? "")))
+        .map((m) => [basename(m?.[2] ?? ""), m?.[1] ?? ""]);
+  /** @type {Map<string, string[]>} */
+  const byName = new Map();
+  for (const [name, pid] of running) byName.set(name, [...(byName.get(name) ?? []), pid]);
+  section("Programs running (name, count: PIDs)", [...byName].map(([name, pids]) => `${name} (${pids.length}): ${pids.join(" ")}`).join("\n"));
+
+  const dir = join(BASE, "reports");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `ki-deck-debug-${stamp()}.txt`);
+  writeFileSync(file, redactReport(parts.join("\n"), HOME), { mode: 0o600 });
+  say(`\nWritten: ${file}`);
+  say("It holds folder and workspace names, session IDs and logs; no prompts, commands, code or credentials.");
+  say("Look it over, then send it to whoever helps you.");
+  if (!args.includes("--no-open")) {
+    if (WIN) spawn(join(SYSTEM, "explorer.exe"), [`/select,${file}`], { detached: true, stdio: "ignore" }).unref();
+    else if (MAC) spawnSync("open", ["-R", file], { stdio: "ignore", timeout: 30_000 });
+  }
+  return 0;
+}
+
 /** @param {string[]} args */
 async function cmdReport(args) {
   let days = 30;
@@ -1365,6 +1827,8 @@ export async function main(argv) {
         return await cmdDeck(args);
       case "report":
         return await cmdReport(args);
+      case "debug-report":
+        return await cmdDebugReport(args);
       case "push":
         return await cmdPush(args);
       case "help":

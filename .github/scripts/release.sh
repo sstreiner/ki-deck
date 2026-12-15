@@ -5,6 +5,8 @@
 #   .github/scripts/release.sh [vX.Y.Z]               build the tag, then create its GitHub release
 #                                                     (or replace the files of an existing one)
 #   .github/scripts/release.sh --build-only [vX.Y.Z]  only build: the tag, or this checkout as it is
+#   .github/scripts/release.sh --prerelease vX.Y.Z    publish it as a pre-release (a beta): the
+#                                                     earlier release stays "Latest"
 #
 # The tag defaults to "v" plus the version in package.json, and has to be on GitHub already:
 #   make version V=0.13.0, commit, git tag -a v0.13.0, git push origin main v0.13.0
@@ -24,10 +26,11 @@ cd "$REPO"
 say() { printf 'release: %s\n' "$*"; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
-publish=1 tag=""
+publish=1 prerelease="" tag=""
 for arg in "$@"; do
   case "$arg" in
     --build-only) publish=0 ;;
+    --prerelease) prerelease=--prerelease ;;
     -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     v*) [ -z "$tag" ] || die "give one tag only"; tag=$arg ;;
     *) die "unknown argument: $arg (see --help)" ;;
@@ -131,5 +134,5 @@ if ! printf '%s\n' "$notes" | grep -q "Run anyway"; then
 
 The Windows installer is not signed: if Windows says it protected your PC, choose **More info**, then **Run anyway**."
 fi
-gh release create "$tag" "$@" --verify-tag --title "$title" --notes "$notes" --generate-notes
-say "published release $tag"
+gh release create "$tag" "$@" $prerelease --verify-tag --title "$title" --notes "$notes" --generate-notes
+say "published ${prerelease:+pre-}release $tag"

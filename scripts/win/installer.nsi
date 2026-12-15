@@ -60,14 +60,14 @@ Var WasRunning
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "ki-deck ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "See what every Kiro session is doing on your Stream Deck, approve or deny its actions, and jump to the one that needs you.$\r$\n$\r$\nThis installer puts the Kiro plugin into Stream Deck for your user only, so it needs no administrator rights. Stream Deck quits while the plugin is copied and starts again; the plugin then sets up the Kiro side: kd-hook and the ki-deck command in %USERPROFILE%\.ki-deck, Kiro's global hooks and the companion extension. Kiro profiles from an earlier version get this version's layouts (backups in .ki-deck\backups).$\r$\n$\r$\nNothing is gated, so Kiro keeps asking as before. Remove it any time in Settings, Apps, or with ki-deck uninstall.$\r$\n$\r$\nYou need the Stream Deck app 7.6 or later, and Kiro IDE or kiro-cli."
+!define MUI_WELCOMEPAGE_TEXT "See what every Kiro, Claude Code and GitHub Copilot session is doing on your Stream Deck, approve or deny its actions, and jump to the one that needs you.$\r$\n$\r$\nThis installer puts the ki-deck plugin into Stream Deck for your user only, so it needs no administrator rights. Stream Deck quits while the plugin is copied and starts again; the plugin then sets up the rest: kd-hook and the ki-deck command in %USERPROFILE%\.ki-deck, hooks for Kiro, Claude Code and Copilot (those on this PC), and the companion extension in Kiro and VS Code. Kiro profiles from an earlier version get this version's layouts (backups in .ki-deck\backups).$\r$\n$\r$\nNothing is gated, so every agent keeps asking as before. Remove it any time in Settings, Apps, or with ki-deck uninstall.$\r$\n$\r$\nYou need the Stream Deck app 7.6 or later, and Kiro, Claude Code or GitHub Copilot in VS Code."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Almost there"
-!define MUI_FINISHPAGE_TEXT "Stream Deck is starting the plugin. A notification says when it has set up the Kiro side.$\r$\n$\r$\n1. Open a new chat in Kiro, and reload Kiro windows that were already open (Ctrl+Shift+P, Developer: Reload Window).$\r$\n$\r$\n2. Claude Code and Copilot: start a new session or chat. In a Claude Code session that was already open, run /reload-plugins.$\r$\n$\r$\n3. When Stream Deck asks whether to install the Kiro profile for a device, confirm. No question? Run ki-deck profiles in a new terminal.$\r$\n$\r$\n4. Check everything with ki-deck doctor.$\r$\n$\r$\nStream Deck not installed yet? Install it from elgato.com/downloads and start it: the plugin sets up the Kiro side then."
+!define MUI_FINISHPAGE_TEXT "Stream Deck is starting the plugin. A notification says when it has set up the hooks.$\r$\n$\r$\n1. Open a new chat in Kiro, and reload Kiro windows that were already open (Ctrl+Shift+P, Developer: Reload Window).$\r$\n$\r$\n2. Claude Code and Copilot: start a new session or chat. In a Claude Code session that was already open, run /reload-plugins.$\r$\n$\r$\n3. When Stream Deck asks whether to install the Kiro profile for a device, confirm. No question? Run ki-deck profiles in a new terminal.$\r$\n$\r$\n4. Check everything with ki-deck doctor. Something does not work? Run ki-deck debug-report and send the file it writes.$\r$\n$\r$\nStream Deck not installed yet? Install it from elgato.com/downloads and start it: the plugin sets everything up then."
 !insertmacro MUI_PAGE_FINISH
 
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes Kiro's global hooks, the companion extension, the ki-deck command and the Kiro plugin in Stream Deck (Stream Deck quits for a moment). Your settings, the activity log and backups stay in %USERPROFILE%\.ki-deck. Kiro profiles stay in Stream Deck until you delete them."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes ki-deck's hooks for Kiro, Claude Code and Copilot, the companion extension in Kiro and VS Code, the ki-deck command and the ki-deck plugin in Stream Deck (Stream Deck quits for a moment). Your settings, the activity log and backups stay in %USERPROFILE%\.ki-deck. Kiro profiles stay in Stream Deck until you delete them."
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
@@ -141,7 +141,7 @@ Function .onInit
   ; first, so a refused install changes nothing.
   Call PluginIsLink
   ${If} $0 == 1
-    MessageBox MB_ICONSTOP|MB_OK "$PluginDir links to a repository checkout, so this installer changed nothing.$\r$\n$\r$\nTo update that install, run scripts\install.cmd in the checkout.$\r$\n$\r$\nTo use this installer instead, first run ki-deck uninstall in a terminal: it removes the link, not the checkout. Then run this installer again; it sets the Kiro side up again." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "$PluginDir links to a repository checkout, so this installer changed nothing.$\r$\n$\r$\nTo update that install, run scripts\install.cmd in the checkout.$\r$\n$\r$\nTo use this installer instead, first run ki-deck uninstall in a terminal: it removes the link, not the checkout. Then run this installer again; it sets everything up again." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}

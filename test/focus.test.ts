@@ -141,6 +141,14 @@ describe("planFocus for VS Code sessions", () => {
         delayMs: LINK_DELAY_MS,
       });
     });
+
+    it("opens the link with the plugin's own kd-hook when it has one", () => {
+      const KD = "C:\\plugin\\setup\\hooks\\bin\\windows-amd64\\kd-hook.exe";
+      expect(planFocus(chat("claude"), [], { ...win, kdHook: KD }, undefined, "win32")).toEqual([
+        [{ cmd: CODE, args: ["C:\\Users\\Me\\shop"] }, { cmd: KD, args: ["_open", CLAUDE_LINK], delayMs: LINK_DELAY_MS }],
+        [{ cmd: KD, args: ["_open", CLAUDE_LINK] }],
+      ]);
+    });
   });
 });
 

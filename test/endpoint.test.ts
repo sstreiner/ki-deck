@@ -114,6 +114,10 @@ describe("the programs of Claude Code's and Copilot's hook files (doctor)", () =
   it("finds kd-hook in Claude Code's exec form and in Copilot's shell commands", () => {
     expect(agentHookPrograms(claudeHooks("/Users/me/.ki-deck/bin/kd-hook"))).toEqual(["/Users/me/.ki-deck/bin/kd-hook"]);
     expect(agentHookPrograms(copilotHooks("/Users/me/.ki-deck/bin/kd-hook"))).toEqual(["/Users/me/.ki-deck/bin/kd-hook"]);
+    // Started directly, the program is the whole field: a home folder with a space stays whole.
+    const spaced = "C:\\Users\\Jane Doe\\.ki-deck\\bin\\kd-hook.exe";
+    expect(agentHookPrograms(claudeHooks(spaced))).toEqual([spaced]);
+    expect(agentHookPrograms(copilotHooks(spaced))).toEqual([spaced]);
   });
 });
 

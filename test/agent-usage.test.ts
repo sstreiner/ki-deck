@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Bridge, bridgePaths } from "../src/bridge";
 import { claudeInEditors, ClaudeUsageClient, CopilotUsageClient, parseClaudeUsage, parseCopilotUser } from "../src/bridge/agent-usage";
+import { copilotQuota, readCopilotQuota, type Fetch } from "../src/companion/copilot";
 import { headline, kiroLimits, pickLimits, type AgentLimits, type LimitsState } from "../src/bridge/limits";
 import { silentLogger } from "../src/bridge/logger";
 import type { RunOptions, RunResult } from "../src/bridge/system";
@@ -75,6 +76,20 @@ describe("Claude Code's limits", () => {
   it("names a weekly limit for one model after the model", () => {
     const out = lines({ usage_report: { rate_limits: { limits: [{ kind: "weekly_scoped", group: "weekly", percent: 61, scope: "opus" }, { kind: "weekly_scoped", percent: 3, scope: null }] } } });
     expect(parseClaudeUsage(out).windows.map((w) => w.label)).toEqual(["Opus", "7d model"]);
+  });
+
+  it("says when Claude Code could not load the limits, rather than showing its last text (Claude Code 2.1.347, a 429)", () => {
+    const refused = lines(
+      { type: "system", subtype: "init", cwd: "/Users/me/.ki-deck", session_id: "072f", claude_code_version: "2.1.347" },
+      {
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "Current session: 29% used · resets Dec 15, 4:50am (Europe/Berlin)" }] },
+        local_command_run: { command: "usage", args: "" },
+        usage_report: { session: { total_cost_usd: 0 }, rate_limits: { limits: null, extra_usage: { is_enabled: false } } },
+      },
+      { type: "result", subtype: "success", is_error: false, result: "Current session: 29% used" },
+    );
+    expect(() => parseClaudeUsage(refused)).toThrow("Claude Code could not load the plan limits just now");
   });
 
   it("fails with Claude Code's own words, or says there are no plan limits", () => {
@@ -188,11 +203,83 @@ describe("Copilot's AI credits", () => {
 
   it("says when gh is missing, has no such login, or fails", async () => {
     const run = (result: RunResult) => async () => result;
-    await expect(new CopilotUsageClient({ run: run({ ok: true, stdout: "", stderr: "" }), find: () => undefined, account: () => "" }).fetch()).rejects.toThrow("GitHub CLI (gh) not found");
+    await expect(new CopilotUsageClient({ run: run({ ok: true, stdout: "", stderr: "" }), find: () => undefined, account: () => "" }).fetch()).rejects.toThrow(
+      "open VS Code with the ki-deck companion, or install the GitHub CLI (gh) and run gh auth login",
+    );
     const noLogin = new CopilotUsageClient({ run: run({ ok: false, stdout: "", stderr: "no account found for me_corp\n" }), find: () => "/bin/gh", account: () => "me_corp" });
     await expect(noLogin.fetch()).rejects.toThrow("gh has no login for me_corp: no account found for me_corp");
     const offline = new CopilotUsageClient({ run: run({ ok: false, stdout: "", stderr: "error connecting to api.github.com\n" }), find: () => "/bin/gh", account: () => "" });
     await expect(offline.fetch()).rejects.toThrow("gh api: error connecting to api.github.com");
+  });
+
+  it("reads the quota through a VS Code window first, and gh only when that window cannot", async () => {
+    const ran: string[][] = [];
+    let editor: (() => Promise<unknown> | undefined) | undefined = () => Promise.resolve(copilotQuota(COPILOT_BUSINESS));
+    let gh: string | undefined = "/bin/gh";
+    let account = "";
+    const client = new CopilotUsageClient({
+      run: async (_cmd, args): Promise<RunResult> => {
+        ran.push(args);
+        return { ok: true, stdout: JSON.stringify({ ...COPILOT_BUSINESS, copilot_plan: "enterprise" }), stderr: "" };
+      },
+      find: () => gh,
+      account: () => account,
+      editor: () => editor?.(),
+    });
+    expect(await client.fetch()).toMatchObject({ plan: "Business", windows: [{ label: "AI credits", used: 0.33 }] });
+    expect(ran).toEqual([]); // gh was not started
+    expect(client.source).toBe("vscode");
+
+    // The window answered with a failure: gh reads it.
+    editor = () => Promise.reject(new Error("waiting for your OK in VS Code to read Copilot's limits with your GitHub sign-in"));
+    expect(await client.fetch()).toMatchObject({ plan: "Enterprise" });
+    expect(client.source).toBe("gh");
+    // Both failed: VS Code's reason first.
+    editor = () => Promise.reject(new Error("GitHub answered 401"));
+    const failing = new CopilotUsageClient({ run: async () => ({ ok: false, stdout: "", stderr: "not logged in\n" }), find: () => "/bin/gh", account: () => "", editor: () => editor?.() });
+    await expect(failing.fetch()).rejects.toThrow("VS Code: GitHub answered 401; gh api: not logged in");
+    // No gh: the window's reason alone.
+    gh = undefined;
+    await expect(client.fetch()).rejects.toThrow(/^VS Code: GitHub answered 401$/);
+    // No VS Code window either.
+    editor = () => undefined;
+    await expect(client.fetch()).rejects.toThrow("open VS Code with the ki-deck companion");
+
+    // A configured gh login is read through gh alone: VS Code's sign-in may be another account.
+    gh = "/bin/gh";
+    let asked = false;
+    editor = () => ((asked = true), Promise.resolve(copilotQuota(COPILOT_BUSINESS)));
+    account = "me_corp";
+    ran.length = 0;
+    await client.fetch();
+    expect(asked).toBe(false);
+    expect(ran.map((a) => a[0])).toEqual(["auth", "api"]);
+  });
+});
+
+describe("Copilot's quota in VS Code (the companion)", () => {
+  it("hands the bridge only what parseCopilotUser reads, and reads the same from it", () => {
+    const full = { ...COPILOT_BUSINESS, analytics_tracking_id: "abc", endpoints: { api: "https://api.business.githubcopilot.com" }, organization_list: [{ login: "corp" }] };
+    const picked = copilotQuota(full);
+    expect(Object.keys(picked).sort()).toEqual(["access_type_sku", "copilot_plan", "login", "quota_reset_date", "quota_snapshots", "token_based_billing"]);
+    expect(picked.quota_snapshots).toEqual({ premium_interactions: { unlimited: false, entitlement: 22000, quota_remaining: 21998.6, percent_remaining: 99.9, overage_count: 0, credits_used: 33, token_based_billing: true } });
+    expect(parseCopilotUser(picked)).toEqual(parseCopilotUser(full));
+    const free = { copilot_plan: "free", monthly_quotas: { chat: 50, completions: 2000 }, limited_user_quotas: { chat: 35, completions: 1900 }, limited_user_reset_date: "2026-12-05" };
+    expect(copilotQuota(free)).toEqual({ copilot_plan: "free", monthly_quotas: { chat: 50 }, limited_user_quotas: { chat: 35 }, limited_user_reset_date: "2026-12-05" });
+    expect(parseCopilotUser(copilotQuota(free))).toEqual(parseCopilotUser(free));
+  });
+
+  it("asks GitHub with VS Code's token, and says what GitHub refused", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const answer = (status: number, body: unknown): Fetch => async (url, init) => {
+      calls.push({ url, headers: init.headers });
+      return { ok: status < 300, status, json: async () => body };
+    };
+    expect(await readCopilotQuota("gho_vscode", "0.11.0", answer(200, COPILOT_BUSINESS))).toMatchObject({ copilot_plan: "business" });
+    expect(calls[0]).toEqual({ url: "https://api.github.com/copilot_internal/user", headers: { authorization: "token gho_vscode", accept: "application/json", "user-agent": "ki-deck-companion/0.11.0" } });
+    await expect(readCopilotQuota("t", "0.11.0", answer(404, { message: "Not Found" }))).rejects.toThrow("this GitHub account has no Copilot (GitHub answered 404: Not Found)");
+    await expect(readCopilotQuota("t", "0.11.0", answer(401, { message: "Bad credentials" }))).rejects.toThrow("GitHub answered 401: Bad credentials");
+    await expect(readCopilotQuota("t", "0.11.0", answer(200, "<html>"))).rejects.toThrow("not JSON");
   });
 });
 
@@ -248,7 +335,7 @@ describe("the bridge's limits", () => {
       },
       copilot: async () => {
         fetched.copilot++;
-        throw new Error("GitHub CLI (gh) not found: install it and run gh auth login");
+        throw new Error("open VS Code with the ki-deck companion, or install the GitHub CLI (gh) and run gh auth login");
       },
     },
   });
@@ -294,9 +381,11 @@ describe("the bridge's limits", () => {
 
     // A key pinned to Copilot reads it all the same, and says why it cannot.
     expect(await bridge.refreshLimits("copilot")).toBe(false);
-    expect(bridge.limitsOf("copilot")).toMatchObject({ error: "GitHub CLI (gh) not found: install it and run gh auth login" });
+    expect(bridge.limitsOf("copilot")).toMatchObject({ error: "open VS Code with the ki-deck companion, or install the GitHub CLI (gh) and run gh auth login" });
     expect(await bridge.refreshLimits("auto")).toBe(true);
-    expect(bridge.limitTiming()).toEqual({ activeMs: 60_000, idleMs: 600_000, minGapMs: 60_000 });
+    expect(bridge.limitTiming("copilot")).toEqual({ activeMs: 60_000, idleMs: 600_000, minGapMs: 60_000 });
+    // Anthropic's usage endpoint answers 429 to frequent reads: Claude Code's at most every 5 minutes, presses included.
+    expect(bridge.limitTiming("claude")).toEqual({ activeMs: 300_000, idleMs: 600_000, minGapMs: 300_000, floorMs: 300_000 });
   });
 
   it("follows the last pressed session's agent, and a press on the key moves on to the next agent", async () => {

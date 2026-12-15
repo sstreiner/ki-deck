@@ -11,6 +11,12 @@
 //	kd-hook endpoint           Prints the bridge address it talks to.
 //	kd-hook _idle              Windows: milliseconds since the last input (for the plugin).
 //	kd-hook _dialog T M S      Windows: asks question M titled T; prints yes, no, or later after S seconds.
+//	kd-hook _open TARGET       Windows: opens a file or link in its app (for the plugin, instead of PowerShell).
+//	kd-hook _skip              Does nothing: the `exec` of the Copilot hook file's entry for VS Code's
+//	                           Local harness, which the Copilot runtime refuses to start
+//	                           (copilotHooks in scripts/install/core.mjs).
+//
+// Every report and gate request leaves a line in ~/.ki-deck/logs/kd-hook.log (trace.go).
 //
 // Gate decisions, in order:
 //  1. Lockdown file present          -> deny (works even when Stream Deck is not running)
@@ -70,11 +76,14 @@ type sys struct {
 	ppid     int
 	procs    procTable
 	dial     func(endpoint string, timeout time.Duration) (io.ReadWriteCloser, error)
+	start    time.Time // when this process started, for the trace; zero in tests
 }
 
 func main() {
+	start := time.Now()
 	home, _ := os.UserHomeDir()
 	s := &sys{
+		start:    start,
 		args:     os.Args[1:],
 		getenv:   os.Getenv,
 		home:     home,
@@ -145,12 +154,14 @@ func run(s *sys) int {
 	case "endpoint":
 		fmt.Fprintln(s.stdout, endpointFor(base, s.goos))
 		return 0
-	case "_idle", "_dialog":
+	case "_idle", "_dialog", "_open":
 		return helper(s, mode)
 	case "_tools":
 		return printTools(s)
 	case "pretool":
 		return pretool(s, agent, base)
+	case "_skip":
+		return pass(s) // never report: the same event also reaches the entry that does
 	case "observe":
 	case "gate":
 		// Gate checks first: a category that is not gated costs no connection at all.
@@ -173,6 +184,7 @@ func run(s *sys) int {
 	drain(s)
 	o := s.origin(agent)
 	if o.foreign {
+		s.trace(base, agent, o, mode, event, "foreign: another agent ran this hook file, not reported")
 		return 0 // another agent ran this hook file: not ours to report
 	}
 	if mode == "observe" && isProbe(s) {
@@ -184,11 +196,13 @@ func run(s *sys) int {
 
 	if mode == "observe" {
 		markSeen(base, agent, o)
-		post(s, endpoint, headers, event, observeTimeout)
+		status, _, why := post(s, endpoint, headers, event, observeTimeout)
+		s.trace(base, agent, o, mode, event, outcome(status, why))
 		return 0 // observers never influence the agent
 	}
 
-	status, body := post(s, endpoint, headers, event, gateTimeout)
+	status, body, why := post(s, endpoint, headers, event, gateTimeout)
+	s.trace(base, agent, o, mode+" "+category, event, outcome(status, why))
 	switch status {
 	case 200: // allowed (no body), or the bridge's own "ask" answer: Kiro continues its evaluation
 		s.stdout.Write(body)
@@ -217,9 +231,11 @@ func pretool(s *sys, agent, base string) int {
 
 	o := s.origin(agent)
 	if o.foreign {
+		s.trace(base, agent, o, "pretool", event, "foreign: another agent ran this hook file, not reported")
 		return 0
 	}
 	if category != catPass && exists(filepath.Join(base, "lockdown")) {
+		s.trace(base, agent, o, "pretool "+category, event, "denied: lockdown")
 		return answer(s.stdout, s.stderr, agent, decision{kind: "deny", reason: lockdownReason})
 	}
 	gated := readGated(filepath.Join(base, "gated"))
@@ -233,12 +249,14 @@ func pretool(s *sys, agent, base string) int {
 	if !held {
 		if !isProbe(s) {
 			markSeen(base, agent, o)
-			post(s, endpoint, headers, event, observeTimeout)
+			status, _, why := post(s, endpoint, headers, event, observeTimeout)
+			s.trace(base, agent, o, "pretool", event, outcome(status, why))
 		}
 		return answer(s.stdout, s.stderr, agent, decision{kind: "none"})
 	}
 	markSeen(base, agent, o)
-	status, body := post(s, endpoint, headers, event, gateTimeout)
+	status, body, why := post(s, endpoint, headers, event, gateTimeout)
+	s.trace(base, agent, o, "pretool "+category+" held", event, outcome(status, why))
 	return answer(s.stdout, s.stderr, agent, bridgeDecision(status, body, agent))
 }
 
@@ -349,33 +367,34 @@ func isGated(path, category string) bool {
 }
 
 // post sends the event and returns the bridge's status and body; status 0 when it did not
-// answer in time or could not be reached.
-func post(s *sys, endpoint string, headers [][2]string, event []byte, timeout time.Duration) (int, []byte) {
+// answer in time or could not be reached, and then `why` says which (for the trace).
+func post(s *sys, endpoint string, headers [][2]string, event []byte, timeout time.Duration) (status int, body []byte, why string) {
 	type result struct {
 		status int
 		body   []byte
+		why    string
 	}
 	done := make(chan result, 1)
 	go func() {
 		conn, err := s.dial(endpoint, timeout)
 		if err != nil {
-			done <- result{}
+			done <- result{why: "not reachable: " + err.Error()}
 			return
 		}
 		defer conn.Close()
 		status, body, err := exchange(conn, "/v1/hook", headers, event)
 		if err != nil {
-			done <- result{}
+			done <- result{why: "no answer: " + err.Error()}
 			return
 		}
-		done <- result{status, body}
+		done <- result{status, body, ""}
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case r := <-done:
-		return r.status, r.body
+		return r.status, r.body, r.why
 	case <-timer.C:
-		return 0, nil
+		return 0, nil, fmt.Sprintf("no answer within %s", timeout)
 	}
 }
