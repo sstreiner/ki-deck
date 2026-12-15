@@ -18,7 +18,7 @@ import { DeckHost, type Choice, type DeckInit, type DeckView, type SessionSettin
 import { DeckControl } from "./deck-control";
 import { desktopOS, openFile, type DesktopOS } from "./desktop";
 import { bridgeEndpoint, bridgeKeyFile } from "./endpoint";
-import { KIRO_BUNDLE, planFocus } from "./focus";
+import { KIRO_BUNDLE, LINK_DELAY_MS, planFocus } from "./focus";
 import { appName, Gates, type DecideOptions } from "./gates";
 import { TTY } from "./paths";
 import { IdeSettings } from "./ide-settings";
@@ -45,7 +45,9 @@ import {
 import { findExecutables, isAlive, runCommand, toolEnv, type Executables, type Runner } from "./system";
 import { ledgerFile, localDate, Today } from "./today";
 import type { GateCategory } from "./tools";
-import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageTiming } from "./usage";
+import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageState, type UsageTiming } from "./usage";
+import { ClaudeUsageClient, CopilotUsageClient } from "./agent-usage";
+import { kiroLimits, limitsSummary, pickLimits, type AgentLimits, type LimitsState } from "./limits";
 import { parseGlyph, setAgentGlyphs, type Glyph } from "../render/agent-icons";
 
 export { DeckRefusal } from "./deck-control";
@@ -86,6 +88,8 @@ export interface BridgeOptions {
   tickMs?: number;
   /** Replaces every usage source (deck session, Kiro window, kiro-cli), for tests. */
   fetchUsage?: () => Promise<UsageSnapshot>;
+  /** Replaces `claude -p /usage` and `gh api /copilot_internal/user`, for tests. */
+  fetchLimits?: Partial<Record<LimitAgent, () => Promise<AgentLimits>>>;
   /** Replaces `kiro-cli acp --agent-engine=v3` for deck sessions, for tests. */
   deckAgent?: { command: string; args: string[] };
   /** Replaces ~/.kiro/sessions, for tests of IDE session metadata. */
@@ -107,10 +111,26 @@ const TURN_END_USAGE_DELAY_MS = 3000;
 /** What a hold on a Session key did. `busy` and `gone` changed nothing. */
 export type ClearResult = "acknowledged" | "dismissed" | "busy" | "gone";
 
+/** The agents besides Kiro whose plan limits the deck reads (agent-usage.ts). */
+type LimitAgent = Exclude<Agent, "kiro">;
+/** What a Usage key shows: one agent's limits, or "auto": the last pressed session's agent (shownLimits). */
+export type LimitChoice = Agent | "auto";
+/** Claude Code and Copilot start a program for each reading: at most one a minute. */
+const LIMITS_MIN_GAP_MS = 60_000;
+
 export class Bridge extends EventEmitter<{ changed: [] }> {
   readonly registry: SessionRegistry;
   readonly approvals: ApprovalQueue;
+  /** Kiro's credits. */
   readonly usage: UsageMonitor;
+  /** Claude Code's and Copilot's plan limits. */
+  readonly limitMonitors: Record<LimitAgent, UsageMonitor<AgentLimits>>;
+  /** Keys and dials that show limits: how many show "auto", how many each agent. */
+  private readonly limitWatchers = new Map<LimitChoice, number>();
+  /** The monitors watched for them. */
+  private readonly watchedLimits = new Set<Agent>();
+  /** Whose limits "auto" keys show: the last pressed session's agent, or the one a Usage key press moved to. */
+  private limitsAgent?: Agent;
   readonly today: Today;
   readonly deck: DeckHost;
   readonly ideSettings: IdeSettings;
@@ -191,14 +211,21 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       onToolDone: (s, call, now) => this.onToolDone(s, call, now),
     });
     this.approvals = new ApprovalQueue((approval, decision) => this.gates.approvalChanged(approval, decision));
+    const working = (agent: Agent) => () => this.registry.all().some((s) => s.agent === agent && s.state === "working");
     this.usage = new UsageMonitor(
       options.fetchUsage ?? (() => this.fetchAccountUsage()),
       () => this.usageTiming(),
-      () => this.registry.all().some((s) => s.state === "working"),
+      working("kiro"),
       this.now,
       () => this.changed(),
       this.log,
+      "kiro",
     );
+    const claude = new ClaudeUsageClient({ run: this.run, cwd: this.paths.base });
+    const copilot = new CopilotUsageClient({ run: this.run, account: () => this.settings.usage.copilotAccount });
+    const limitMonitor = (agent: LimitAgent, fetch: () => Promise<AgentLimits>) =>
+      new UsageMonitor<AgentLimits>(options.fetchLimits?.[agent] ?? fetch, () => this.limitTiming(), working(agent), this.now, () => this.changed(), this.log, agent);
+    this.limitMonitors = { claude: limitMonitor("claude", () => claude.fetch()), copilot: limitMonitor("copilot", () => copilot.fetch()) };
     this.deck = new DeckHost({
       command: () => options.deckAgent?.command ?? this.bins.kiroCli,
       ...(options.deckAgent ? { args: options.deckAgent.args } : {}),
@@ -264,6 +291,127 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   usageTiming(): UsageTiming {
     const { activeSeconds, refreshMinutes } = this.settings.usage;
     return { activeMs: Math.max(activeSeconds, 5) * 1000, idleMs: Math.max(refreshMinutes, 1) * 60_000 };
+  }
+
+  /** Claude Code's and Copilot's: as Kiro's, but no more than once a minute, nudges included. */
+  limitTiming(): UsageTiming {
+    const { activeMs, idleMs } = this.usageTiming();
+    return { activeMs: Math.max(activeMs, LIMITS_MIN_GAP_MS), idleMs: Math.max(idleMs, LIMITS_MIN_GAP_MS), minGapMs: LIMITS_MIN_GAP_MS };
+  }
+
+  private monitorOf(agent: Agent): UsageMonitor<unknown> {
+    return agent === "kiro" ? this.usage : this.limitMonitors[agent];
+  }
+
+  /** config.json `usage.claude` and `usage.copilot` turn an agent's readings off; Kiro's stay. */
+  private limitsEnabled(agent: Agent): boolean {
+    return agent === "kiro" || this.settings.usage[agent];
+  }
+
+  /**
+   * The agents an "auto" Usage key reads: those the deck has seen (and not turned off). Before
+   * any agent was seen, every one not turned off, so a deck used with Copilot alone shows
+   * Copilot's from the start; an agent that is not installed answers at once that it is missing.
+   */
+  limitAgents(): Agent[] {
+    const enabled = AGENTS.filter((a) => this.limitsEnabled(a));
+    const seen = this.agentsSeen().filter((a) => enabled.includes(a));
+    return seen.length ? seen : enabled;
+  }
+
+  /**
+   * Of those, the ones an "auto" key shows and a press cycles through: whose program has given a
+   * reading. One that never could (gh not installed, not signed in) stays out until it does.
+   */
+  availableLimitAgents(): Agent[] {
+    return this.limitAgents().filter((a) => this.limitsOf(a).limits !== undefined);
+  }
+
+  /** One agent's limits: the last reading and how the last fetch went. */
+  limitsOf(agent: Agent): LimitsState {
+    if (!this.limitsEnabled(agent)) return { agent, fetching: false, error: `turned off (usage.${agent} in config.json)` };
+    const s: UsageState<unknown> = this.monitorOf(agent).state;
+    const limits = s.snapshot === undefined ? undefined : agent === "kiro" ? kiroLimits(s.snapshot as UsageSnapshot) : (s.snapshot as AgentLimits);
+    return {
+      agent,
+      ...(limits ? { limits } : {}),
+      ...(s.fetchedAt !== undefined ? { fetchedAt: s.fetchedAt } : {}),
+      ...(s.error !== undefined ? { error: s.error } : {}),
+      ...(s.errorAt !== undefined ? { errorAt: s.errorAt } : {}),
+      fetching: s.fetching,
+    };
+  }
+
+  /**
+   * What a Usage key set to `choice` shows. "auto": the agent of the last pressed session (or the
+   * one a press on the key moved to), also without a reading, so the key says why; before either,
+   * of the agents with a reading the one closest to one of its limits.
+   */
+  shownLimits(choice: LimitChoice = "auto"): LimitsState {
+    if (choice !== "auto") return this.limitsOf(choice);
+    const agents = this.limitAgents();
+    if (this.limitsAgent && agents.includes(this.limitsAgent)) return this.limitsOf(this.limitsAgent);
+    const available = this.availableLimitAgents();
+    return pickLimits((available.length ? available : agents).map((a) => this.limitsOf(a))) ?? this.limitsOf("kiro");
+  }
+
+  /**
+   * A press on a Usage key. On "auto": the next agent with a reading (in agent order), read again
+   * when that reading is over a minute old or the last try failed. With no other such agent, or
+   * on a key set to one agent: read again; "failed" when the shown agent could not be read.
+   */
+  async pressLimits(choice: LimitChoice = "auto"): Promise<"next" | "refreshed" | "failed"> {
+    const available = choice === "auto" ? this.availableLimitAgents() : [];
+    const current = this.shownLimits(choice).agent;
+    const at = AGENTS.indexOf(current);
+    const next = [...AGENTS.slice(at + 1), ...AGENTS.slice(0, at)].find((a) => available.includes(a));
+    if (next) {
+      this.limitsAgent = next;
+      this.changed();
+      const s = this.limitsOf(next);
+      const failed = s.error !== undefined && (s.errorAt ?? 0) >= (s.fetchedAt ?? 0);
+      if (failed || s.fetchedAt === undefined || this.now() - s.fetchedAt >= LIMITS_MIN_GAP_MS) void this.monitorOf(next).refresh();
+      return "next";
+    }
+    return (await this.refreshLimits(choice)) ? "refreshed" : "failed";
+  }
+
+  /** Reads again what a key set to `choice` shows. True when the agent it then shows answered. */
+  async refreshLimits(choice: LimitChoice = "auto"): Promise<boolean> {
+    const agents = (choice === "auto" ? this.limitAgents() : [choice]).filter((a) => this.limitsEnabled(a));
+    const results = await Promise.all(agents.map((a) => this.monitorOf(a).refresh()));
+    return results[agents.indexOf(this.shownLimits(choice).agent)] ?? false;
+  }
+
+  /** A key or dial that shows limits appeared; its agents' readings are kept fresh while it stays. */
+  watchLimits(choice: LimitChoice = "auto"): void {
+    this.limitWatchers.set(choice, (this.limitWatchers.get(choice) ?? 0) + 1);
+    this.syncLimitWatch();
+  }
+
+  unwatchLimits(choice: LimitChoice = "auto"): void {
+    const n = (this.limitWatchers.get(choice) ?? 0) - 1;
+    if (n > 0) this.limitWatchers.set(choice, n);
+    else this.limitWatchers.delete(choice);
+    this.syncLimitWatch();
+  }
+
+  /** Watches exactly the monitors some key needs; agents seen later (or config changes) are picked up each tick. */
+  private syncLimitWatch(): void {
+    const wanted = new Set<Agent>();
+    for (const choice of this.limitWatchers.keys()) {
+      for (const agent of choice === "auto" ? this.limitAgents() : [choice]) if (this.limitsEnabled(agent)) wanted.add(agent);
+    }
+    for (const agent of AGENTS) {
+      if (wanted.has(agent) === this.watchedLimits.has(agent)) continue;
+      if (wanted.has(agent)) {
+        this.watchedLimits.add(agent);
+        this.monitorOf(agent).watch();
+      } else {
+        this.watchedLimits.delete(agent);
+        this.monitorOf(agent).unwatch();
+      }
+    }
   }
 
   /**
@@ -344,7 +492,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
 
   async stop(): Promise<void> {
     clearInterval(this.timer);
-    this.usage.stop();
+    for (const agent of AGENTS) this.monitorOf(agent).stop();
     this.usageClient?.close();
     this.deck.stop();
     this.config.unwatch();
@@ -429,22 +577,27 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const s = this.registry.get(id);
     if (!s) return false;
     this.sessionSettings.select(s);
+    this.limitsAgent = s.agent; // Usage keys on "auto" show this session's account
     const deck = s.surface === "deck" ? this.deck.get(id) : undefined;
     if (deck) this.deck.select(id);
     this.changed();
-    const raised = await this.raiseWindow(s, deck?.transcript);
-    const shown = this.showInWindow(s);
+    // Claude Code in a Kiro window whose companion opens its conversation: the plan only raises it.
+    const claudeInKiro =
+      s.agent === "claude" && s.surface === "ide" && s.origin.bundle === KIRO_BUNDLE && this.companions.supports(s.id, this.windowFolderOf(s), "claude-session");
+    const raised = await this.raiseWindow(s, deck?.transcript, !claudeInKiro);
+    const shown = await this.showInWindow(s, claudeInKiro);
     if (!raised && !shown) return false;
     this.acknowledge(id);
     return true;
   }
 
   /** Runs the focus plan (src/bridge/focus.ts): each way is tried until one fully succeeds. */
-  private async raiseWindow(s: Session, transcript: string | undefined): Promise<boolean> {
+  private async raiseWindow(s: Session, transcript: string | undefined, link: boolean): Promise<boolean> {
     const ideRoots = [...this.registry.all().filter((x) => x.surface === "ide" && x.cwd).map((x) => x.cwd), ...this.companions.list().flatMap((c) => c.folders)];
-    for (const attempt of planFocus(s, ideRoots, this.bins, transcript, this.os)) {
+    for (const attempt of planFocus(s, ideRoots, this.bins, transcript, this.os, link)) {
       let ok = true;
       for (const step of attempt) {
+        if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
         const result = await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
         if (!result.ok) {
           this.log.debug(`focus step failed: ${step.cmd} ${result.stderr.trim()}`);
@@ -457,9 +610,19 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     return false;
   }
 
-  /** Asks the companion of the session's Kiro window to show the chat, or the terminal kiro-cli runs in. */
-  private showInWindow(s: Session): boolean {
-    if (s.surface === "ide") return this.companions.send(s.id, s.cwd, { kind: "focus", sessionId: s.id });
+  /**
+   * Asks the companion of the session's Kiro window to show the chat (Kiro's own, or Claude Code's
+   * conversation in its panel), or the terminal kiro-cli runs in. Chats of other agents in other
+   * editors have no companion.
+   */
+  private async showInWindow(s: Session, claudeInKiro: boolean): Promise<boolean> {
+    if (claudeInKiro) {
+      // After the raise, as the plan's link would be: the window opens the link itself, but an
+      // editor may still hand it to its last active window.
+      await new Promise((resolve) => setTimeout(resolve, LINK_DELAY_MS));
+      return this.companions.send(s.id, this.windowFolderOf(s), { kind: "claude-session", sessionId: s.id });
+    }
+    if (s.surface === "ide") return s.agent === "kiro" && this.companions.send(s.id, s.cwd, { kind: "focus", sessionId: s.id });
     if (s.surface !== "cli" || s.origin.bundle !== KIRO_BUNDLE) return false;
     // The companion finds the terminal by its shell among the agent's ancestors (any OS), or by
     // the tty (companions before 0.9.0 only know that one).
@@ -469,8 +632,13 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     return this.companions.send(s.id, s.cwd, { kind: "terminal", tty, ...(pids.length ? { pids } : {}) });
   }
 
+  /** The folder that finds a Claude Code session's Kiro window: the one the window opened (cwd follows `cd`). */
+  private windowFolderOf(s: Session): string {
+    return s.origin.project || s.cwd;
+  }
+
   acknowledge(id: string): void {
-    if (this.registry.acknowledge(id)) this.changed();
+    if (this.registry.acknowledge(id, this.now())) this.changed();
   }
 
   /**
@@ -488,15 +656,13 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       const text = await readFile(ledgerFile(this.paths.data, date), "utf8").catch(() => "");
       builder.add({ date: localDate(date), text });
     }
-    const credits = this.usage.state.snapshot;
     const html = renderReport({
       stats: builder.result(),
       now,
       presentation: this.settings.presentationMode,
       version: this.options.version,
-      ...(credits
-        ? { credits: { plan: credits.plan, used: credits.credits?.used, limit: credits.credits?.limit, percent: credits.credits?.percent, resetDate: credits.resetDate } }
-        : {}),
+      // Every agent with a reading (a Usage key, dial or Neo infobar keeps them fresh).
+      limits: AGENTS.map((a) => this.limitsOf(a).limits).filter((l): l is AgentLimits => l !== undefined),
     });
     const dir = join(this.paths.base, "reports");
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -520,7 +686,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   clear(id: string): ClearResult {
     const s = this.registry.get(id);
     if (!s) return "gone";
-    if (this.registry.acknowledge(id)) {
+    if (this.registry.acknowledge(id, this.now())) {
       this.changed();
       return "acknowledged";
     }
@@ -532,7 +698,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
 
   acknowledgeAll(): void {
     let any = false;
-    for (const { session } of this.inbox()) any = this.registry.acknowledge(session.id) || any;
+    const now = this.now();
+    for (const { session } of this.inbox()) any = this.registry.acknowledge(session.id, now) || any;
     if (any) this.changed();
   }
 
@@ -579,8 +746,9 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         s.lastTool.expectGate = held ?? this.gates.expectsGate(s.lastTool.name);
       }
       void this.ledger.record(event, s, this.settings.ledger.storeRaw, new Date(now), credits);
-      // A finished turn spent credits: read them right after (the monitor never overlaps fetches).
-      if (event === "Stop") this.usage.nudge(TURN_END_USAGE_DELAY_MS);
+      // A finished turn used some of its agent's limits: read them right after (a monitor never
+      // overlaps fetches, and Claude Code's and Copilot's wait for their minute).
+      if (event === "Stop") this.monitorOf(s.agent).nudge(TURN_END_USAGE_DELAY_MS);
       if (event === "UserPromptSubmit") this.mayNeedYouNotified.delete(s.id);
       const minTurnMs = this.settings.notifications.minTurnSeconds * 1000;
       if (event === "Stop" && s.lastTurnMs !== undefined && s.lastTurnMs >= minTurnMs) {
@@ -690,6 +858,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     if (this.registry.removeWhere(promptEnded, "prompt-ended")) changed = true;
     if (this.gates.followFiles()) changed = true; // `ki-deck lockdown` and `ki-deck gate` only write files
     if (this.agentIconsFor !== undefined && this.agentIconsFor !== this.settings) void this.loadAgentIcons(); // config.json was reloaded
+    this.syncLimitWatch(); // an agent seen for the first time, or `usage.claude` switched
     const inbox = this.inbox();
     const key = inbox.map((i) => `${i.session.id}:${i.attention.kind}`).join(",");
     if (key !== this.attentionKey) {
@@ -770,6 +939,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       usageAt: this.usage.state.fetchedAt === undefined ? undefined : new Date(this.usage.state.fetchedAt).toISOString(),
       usageSource: this.usageSource, // "deck", "kiro" (a Kiro window) or "kiro-cli"
       usageConnected: this.usageClient?.connected ?? false, // kiro-cli kept running between refreshes
+      // Every agent's limit closest to full, when it was read, and the last error.
+      limits: limitsSummary(AGENTS.map((a) => this.limitsOf(a))),
       deckSessions: this.deck.size,
       deckConnected: this.deck.connected,
       // `host`, not `pid`: the CLI reads the bridge's own "pid" from this document.

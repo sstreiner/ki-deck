@@ -15,7 +15,7 @@ import {
   type ClientOptions,
   type UsageSnapshot,
 } from "../src/bridge/usage";
-import { COLORS, formatCount, formatResetDate, renderToday, renderUsage, usageColor } from "../src/render/tiles";
+import { COLORS, formatCount, formatResetAt, formatResetDate, renderToday, renderUsage, renderUsageDial, usageColor, type UsageView } from "../src/render/tiles";
 
 // What `_kiro/account/getUsage` returned for a Kiro Pro Max account (kiro-cli 3.0.0).
 const GET_USAGE = {
@@ -373,7 +373,7 @@ describe("usage tiles", () => {
   });
 
   it("formats counts and reset dates", () => {
-    expect([2826.17, 9999, 12_400, 250_000].map(formatCount)).toEqual(["2,826", "9,999", "12.4k", "250k"]);
+    expect([0.33, 1.5, 7, 2826.17, 9999, 12_400, 22_000, 250_000].map(formatCount)).toEqual(["0.33", "1.5", "7", "2,826", "9,999", "12.4k", "22k", "250k"]);
     expect(formatResetDate("2026-11-10", now)).toBe("today");
     expect(formatResetDate("2026-11-11", now)).toBe("tomorrow");
     expect(formatResetDate("2026-11-14", now)).toBe("in 4 days");
@@ -382,23 +382,70 @@ describe("usage tiles", () => {
   });
 
   it("draws credits, overage charges and the stale marker", () => {
-    const view = { plan: "Pro Max", used: 2826.17, limit: 5000, percent: 56, resetDate: "2026-12-01", fetching: false, stale: false };
+    const credits = { label: "credits", used: 2826.17, limit: 5000, percent: 56, resetsAt: "2026-12-01" };
+    const view: UsageView = { agent: "kiro", plan: "Pro Max", windows: [credits], fetching: false, stale: false };
     const svg = renderUsage(view, now);
+    expect(svg).toContain("CREDITS");
     expect(svg).toContain("56%");
     expect(svg).toContain("2,826 / 5,000");
     expect(svg).toContain("resets Dec 1");
     expect(svg).toContain("Pro Max");
-    const over = renderUsage({ ...view, percent: 104, overageCharges: 9.6, currency: "USD", stale: true }, now);
+    const over = renderUsage({ ...view, windows: [{ ...credits, percent: 104 }], overage: { amount: 9.6, currency: "USD" }, stale: true }, now);
     expect(over).toContain("+$9.60");
     expect(over).toContain(">old<");
     expect(over).toContain("A31 31 0 1 1 71.99 35.00"); // the ring stops at full
   });
 
+  it("draws Claude Code's fullest limit in the ring, both windows under it, and a reset within a day as a time", () => {
+    const soon = new Date(2026, 10, 10, 19, 50).toISOString();
+    const view: UsageView = {
+      agent: "claude",
+      windows: [
+        { label: "5h", percent: 64, resetsAt: soon },
+        { label: "7d", percent: 29, resetsAt: new Date(2026, 10, 12, 16).toISOString() },
+      ],
+      fetching: false,
+      stale: false,
+    };
+    const svg = renderUsage(view, now);
+    expect(svg).toContain("LIMITS");
+    expect(svg).toContain(">64%<");
+    expect(svg).toContain("5h 64% · 7d 29%");
+    expect(svg).toContain("resets 19:50");
+    // The weekly one fuller: it takes the ring, and a reset days away shows as a day.
+    const weekly = renderUsage({ ...view, windows: [{ ...view.windows[0]!, percent: 3 }, view.windows[1]!] }, now);
+    expect(weekly).toContain(">29%<");
+    expect(weekly).toContain("resets in 2 days");
+  });
+
+  it("draws Copilot's AI credits, and the agent's badge instead of the plan once several agents were seen", () => {
+    const view: UsageView = { agent: "copilot", plan: "Business", windows: [{ label: "AI credits", percent: 0.15, used: 0.33, limit: 220, resetsAt: "2026-12-01" }], fetching: false, stale: false };
+    const alone = renderUsage(view, now);
+    expect(alone).toContain("AI CREDITS");
+    expect(alone).toContain("0.33 / 220");
+    expect(renderUsage({ ...view, windows: [{ ...view.windows[0]!, label: "premium requests" }] }, now)).toContain("PREMIUM");
+    expect(renderUsageDial({ ...view, windows: [], fetching: true }, now)).toContain("loading AI credits…");
+    expect(alone).toContain("Business");
+    expect(alone).not.toContain('id="agcopilot"');
+    const several = renderUsage({ ...view, badge: true, stale: true }, now);
+    expect(several).toContain('id="agcopilot"');
+    expect(several).not.toContain("Business");
+    expect(several).toContain(">old<"); // where the reset date was
+  });
+
+  it("formats resets: a date, a time within a day, a later day", () => {
+    expect(formatResetAt("2026-11-11", now)).toBe("tomorrow");
+    expect(formatResetAt(new Date(2026, 10, 11, 9, 5).toISOString(), now)).toBe("09:05");
+    expect(formatResetAt(new Date(2026, 10, 20, 9).toISOString(), now)).toBe("Nov 20");
+    expect(formatResetAt("whenever", now)).toBe("whenever");
+  });
+
   it("says why there are no numbers", () => {
-    expect(renderUsage({ fetching: true, stale: false }, now)).toContain("loading…");
-    const failed = renderUsage({ error: "kiro-cli not found", fetching: false, stale: false }, now);
+    expect(renderUsage({ agent: "kiro", windows: [], fetching: true, stale: false }, now)).toContain("loading…");
+    const failed = renderUsage({ agent: "claude", windows: [], error: "Claude Code not found", fetching: false, stale: false }, now);
     expect(failed).toContain("unavailable");
     expect(failed).toContain("press to retry");
+    expect(failed).toContain("LIMITS");
   });
 
   it("draws today's activity", () => {

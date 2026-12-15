@@ -5,6 +5,7 @@
 // when the ledger stores them (`ledger.storeRaw`).
 
 import { AGENT_COLORS, COLORS, gradientStops, shade } from "../render/palette";
+import { headline, type AgentLimits, type LimitWindow } from "./limits";
 import { formatDuration } from "./notify";
 
 /** One day's ledger file, oldest first. `date` is the local date (YYYY-MM-DD). */
@@ -13,21 +14,26 @@ export interface ReportDay {
   text: string;
 }
 
-export interface ReportCredits {
-  plan?: string;
-  used?: number;
-  limit?: number;
-  percent?: number;
-  resetDate?: string;
-}
-
 export interface ReportInput {
   /** From `ReportBuilder` (or `summarize`); its `perDay` is the period, oldest first. */
   stats: ReportStats;
   now: Date;
   presentation: boolean;
   version: string;
-  credits?: ReportCredits;
+  /** Each agent's plan limits as last read, one card each. */
+  limits?: AgentLimits[];
+}
+
+/** One agent's share of the period. */
+export interface AgentStats {
+  name: string;
+  tone: Tone;
+  sessions: number;
+  turns: number;
+  turnMs: number;
+  toolCalls: number;
+  allowed: number;
+  denied: number;
 }
 
 interface Bucket {
@@ -60,6 +66,8 @@ export interface ReportStats {
   categories: Array<{ name: string; count: number }>; // most calls first
   /** Where the turns ran, per agent and surface; `tone` is the bar's color (an agent's, or the deck's). */
   surfaces: Array<{ name: string; turns: number; tone: Tone }>;
+  /** Per agent, most agent time first; deck sessions count as Kiro's. */
+  agents: AgentStats[];
   hours: number[]; // prompts per local hour of day
   answeredBy: Array<{ name: string; count: number; tone: Tone }>;
 }
@@ -113,6 +121,13 @@ const SURFACE_NAME: Record<string, { name: string; tone: Tone }> = {
   "copilot:cli": { name: "Copilot CLI", tone: "copilot" },
 };
 
+/** The agents by the ledger's `agent` field (none: Kiro). */
+const AGENT_NAME: Record<string, { name: string; tone: Tone }> = {
+  kiro: { name: "Kiro", tone: "kiro" },
+  claude: { name: "Claude Code", tone: "claude" },
+  copilot: { name: "GitHub Copilot", tone: "copilot" },
+};
+
 /** Answers someone gave on a device; the rest (timeouts, lockdown, a gate turned off) answered themselves. */
 const byPerson = (by: string) => by === "mobile" || /^device-\d+$/.test(by);
 
@@ -126,11 +141,22 @@ export class ReportBuilder {
   private readonly categories = new Map<string, number>();
   private readonly surfaces = new Map<string, number>();
   private readonly answeredBy = new Map<string, number>();
+  private readonly agents = new Map<string, AgentStats & { ids: Set<string> }>();
   private readonly stats: ReportStats = {
     sessions: 0, prompts: 0, turns: 0, turnMs: 0, toolCalls: 0, credits: 0,
     allowed: 0, denied: 0, handed: 0, ungated: 0, waitMs: [],
-    perDay: [], workspaces: [], categories: [], surfaces: [], hours: Array.from({ length: 24 }, () => 0), answeredBy: [],
+    perDay: [], workspaces: [], categories: [], surfaces: [], agents: [], hours: Array.from({ length: 24 }, () => 0), answeredBy: [],
   };
+
+  private agentOf(agent: string): AgentStats & { ids: Set<string> } {
+    let a = this.agents.get(agent);
+    if (!a) {
+      const look = AGENT_NAME[agent] ?? { name: agent.slice(0, 40), tone: "other" as const };
+      a = { ...look, sessions: 0, turns: 0, turnMs: 0, toolCalls: 0, allowed: 0, denied: 0, ids: new Set() };
+      this.agents.set(agent, a);
+    }
+    return a;
+  }
 
   private workspaceOf(name: string): WorkspaceStats & { ids: Set<string> } {
     let w = this.workspaces.get(name);
@@ -159,9 +185,11 @@ export class ReportBuilder {
       const event = str(e.event);
       const session = str(e.session);
       const w = this.workspaceOf(str(e.workspace) || "(no workspace)");
+      const agent = this.agentOf(str(e.agent) || "kiro");
       if (session && event !== "Decision") {
         sessions.add(session);
         w.ids.add(session);
+        agent.ids.add(session);
       }
       switch (event) {
         case "UserPromptSubmit": {
@@ -182,6 +210,8 @@ export class ReportBuilder {
           w.turns++;
           w.turnMs += ms;
           w.credits += credits;
+          agent.turns++;
+          agent.turnMs += ms;
           const surface = `${str(e.agent) || "kiro"}:${str(e.surface) || "ide"}`;
           surfaces.set(surface, (surfaces.get(surface) ?? 0) + 1);
           break;
@@ -190,6 +220,7 @@ export class ReportBuilder {
           stats.toolCalls++;
           bucket.toolCalls++;
           w.toolCalls++;
+          agent.toolCalls++;
           const category = str(e.category) || "other";
           categories.set(category, (categories.get(category) ?? 0) + 1);
           break;
@@ -199,10 +230,13 @@ export class ReportBuilder {
           break;
         case "Decision": {
           const decision = str(e.decision);
-          if (decision === "allow") stats.allowed++;
-          else if (decision === "deny") {
+          if (decision === "allow") {
+            stats.allowed++;
+            agent.allowed++;
+          } else if (decision === "deny") {
             stats.denied++;
             w.denied++;
+            agent.denied++;
           } else stats.handed++;
           const by = str(e.by) || "unknown";
           answeredBy.set(by, (answeredBy.get(by) ?? 0) + 1);
@@ -228,6 +262,10 @@ export class ReportBuilder {
       .map(([key, turns]) => ({ ...(SURFACE_NAME[key] ?? { name: key.replace(":", " "), tone: "other" as const }), turns }))
       .sort((a, b) => b.turns - a.turns);
     stats.answeredBy = [...this.answeredBy].map(([by, count]) => ({ name: answerSource(by), count, tone: answerTone(by) })).sort((a, b) => b.count - a.count);
+    stats.agents = [...this.agents.values()]
+      .filter((a) => a.turns > 0 || a.toolCalls > 0 || a.allowed + a.denied > 0)
+      .map(({ ids, ...a }) => ({ ...a, sessions: ids.size }))
+      .sort((a, b) => b.turnMs - a.turnMs || b.turns - a.turns || a.name.localeCompare(b.name));
     return stats;
   }
 }
@@ -277,6 +315,8 @@ function esc(value: string): string {
 }
 
 const count = (n: number) => Math.round(n).toLocaleString("en-US");
+/** A limit's used and total, as count does, with two decimals below 10 (Copilot's AI credits: "0.33 of 220"). */
+const amount = (n: number) => (n < 10 && !Number.isInteger(n) ? Number(n.toFixed(2)).toString() : count(n));
 
 /** 3_600_000 -> "1h00", 90_000 -> "1m"; whole hours for big totals. */
 function hours(ms: number): string {
@@ -291,6 +331,50 @@ function shortDate(date: string): string {
 
 function card(label: string, value: string, note = ""): string {
   return `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>${note ? `<div class="note">${esc(note)}</div>` : ""}</div>`;
+}
+
+/** "Kiro credits", "Claude Code limits", "Copilot AI credits". */
+function limitCardTitle(l: AgentLimits): string {
+  if (l.agent === "kiro") return "Kiro credits";
+  if (l.agent === "claude") return "Claude Code limits";
+  return `Copilot ${headline(l)?.label ?? "AI credits"}`;
+}
+
+/** When a limit starts over: "Dec 1" for a date, "Dec 15, 16:00" (local) for a date and time. */
+function resetText(at: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(at)) return shortDate(at);
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at;
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
+}
+
+/** "5h 0%, 7d 29%" for several windows, "2,970 of 5,000" for one with counts. */
+function windowsText(windows: LimitWindow[], top: LimitWindow): string {
+  if (windows.length > 1) return windows.map((w) => `${w.label} ${Math.round(w.percent)}%`).join(", ");
+  return top.used === undefined ? "" : `${amount(top.used)}${top.limit ? ` of ${amount(top.limit)}` : ""}`;
+}
+
+/** One agent's plan limits: the share of the limit closest to full, the others, and when it resets. */
+function limitCard(l: AgentLimits): string {
+  const title = limitCardTitle(l);
+  const top = headline(l);
+  if (!top) return card(title, "–", l.plan ?? "no limit reported");
+  const reset = top.resetsAt ? `${l.windows.length > 1 ? `${top.label} resets` : "resets"} ${resetText(top.resetsAt)}` : "";
+  const overage = l.overage ? `+${l.overage.currency === "USD" ? `$${l.overage.amount.toFixed(2)}` : `${l.overage.amount.toFixed(2)} ${l.overage.currency}`} over the plan` : "";
+  const note = [l.plan ?? "", windowsText(l.windows, top), reset, overage].filter(Boolean).join(", ");
+  return card(title, `${Math.round(top.percent)}%`, note);
+}
+
+/** Per agent, when the period had more than one. */
+function agentTable(agents: AgentStats[]): string {
+  const rows = agents
+    .map(
+      (a) =>
+        `<tr><td><span class="fill swatch t-${a.tone}"></span>${esc(a.name)}</td><td>${count(a.sessions)}</td><td>${count(a.turns)}</td><td>${esc(hours(a.turnMs))}</td><td>${count(a.toolCalls)}</td><td>${count(a.allowed)}</td><td>${count(a.denied)}</td></tr>`,
+    )
+    .join("");
+  return `<table><thead><tr><th>Agent</th><th>Sessions</th><th>Turns</th><th>Time</th><th>Tools</th><th>Allowed</th><th>Denied</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 /** A label under bar `i` of `n`; the first and last align to the chart's edges so they are not cut off. */
@@ -396,6 +480,7 @@ h1 { margin: 0 0 4px; font-size: 28px; }
 h2 { margin: 0 0 12px; font-size: 17px; }
 .sub { color: var(--dim); margin: 0 0 24px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cards.limits { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .card, section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .card { padding: 14px 16px; }
 .label { color: var(--dim); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
@@ -418,6 +503,7 @@ tr:last-child td { border-bottom: 0; }
 .bars li { display: grid; grid-template-columns: 9em 1fr auto; gap: 10px; align-items: center; padding: 4px 0; }
 .track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
 .fill { display: block; height: 100%; border-radius: 5px; }
+.fill.swatch { display: inline-block; width: .75em; height: .75em; border-radius: 50%; margin-right: .5em; }
 .num { color: var(--dim); font-variant-numeric: tabular-nums; }
 .empty { color: var(--dim); margin: 0; }
 .chip { display: inline-block; padding: 1px 9px; border-radius: 999px; font-weight: 600; }
@@ -447,11 +533,7 @@ export function renderReport(input: ReportInput): string {
     )
     .join("");
 
-  const c = input.credits;
-  const creditsCard =
-    c && c.percent !== undefined && c.used !== undefined
-      ? card("Credits this cycle", `${Math.round(c.percent)}%`, `${count(c.used)}${c.limit ? ` of ${count(c.limit)}` : ""}${c.resetDate ? `, resets ${shortDate(c.resetDate)}` : ""}`)
-      : "";
+  const limits = (input.limits ?? []).map(limitCard).join("\n");
 
   return `<!doctype html>
 <html lang="en">
@@ -459,26 +541,27 @@ export function renderReport(input: ReportInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Kiro activity, last ${dayCount} days</title>
+<title>Agent activity, last ${dayCount} days</title>
 <style>${STYLE}</style>
 </head>
 <body>
 ${barGradients()}
 <main>
-<h1>Kiro activity</h1>
-<p class="sub">Last ${dayCount} days${period ? `, ${esc(period)}` : ""}. Generated ${esc(generated)}${c?.plan ? `. Plan: ${esc(c.plan)}` : ""}.</p>
+<h1>Agent activity</h1>
+<p class="sub">Last ${dayCount} days${period ? `, ${esc(period)}` : ""}. Generated ${esc(generated)}.</p>
 <div class="cards">
 ${card("Agent time", hours(s.turnMs), `${count(s.turns)} ${s.turns === 1 ? "turn" : "turns"}`)}
 ${card("Sessions", count(s.sessions), `${count(s.prompts)} prompts`)}
 ${card("Tool calls", count(s.toolCalls), s.turns ? `${count(s.toolCalls / s.turns)} per turn` : "")}
 ${card("Approvals", count(decided), decided ? `${s.allowed} allowed, ${s.denied} denied` : "none on the deck")}
 ${s.credits > 0 ? card("Deck credits", s.credits.toFixed(2), "used by deck sessions") : ""}
-${creditsCard}
 </div>
+${limits ? `<div class="cards limits">\n${limits}\n</div>` : ""}
 <section>
 <h2>Agent time per day</h2>
 ${dayChart(s.perDay)}
 </section>
+${s.agents.length > 1 ? `<section>\n<h2>Agents</h2>\n${agentTable(s.agents)}\n</section>` : ""}
 <div class="two">
 <section>
 <h2>Workspaces</h2>
@@ -508,7 +591,7 @@ ${
 ${s.ungated ? `<p><span class="chip ungated">Ungated</span> ${s.ungated} gated ${s.ungated === 1 ? "call" : "calls"} ran without asking the deck.</p>` : ""}
 </section>
 </div>
-<footer>Built on this Mac from the ki-deck event ledger (~/.ki-deck/data). Nothing was sent anywhere. ki-deck ${esc(input.version)}.</footer>
+<footer>Built on this computer from the ki-deck event ledger (~/.ki-deck/data). Nothing was sent anywhere. ki-deck ${esc(input.version)}.</footer>
 </main>
 </body>
 </html>

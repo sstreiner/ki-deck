@@ -56,8 +56,16 @@ end run`;
 
 /** Where a VS Code session lives when kd-hook saw no bundle ID. */
 const VSCODE_BUNDLE = "com.microsoft.VSCode";
-/** URL schemes of the VS Code builds whose Claude Code extension opens a conversation by link. */
-const VSCODE_SCHEMES: Readonly<Record<string, string>> = { "com.microsoft.VSCode": "vscode", "com.microsoft.VSCodeInsiders": "vscode-insiders" };
+/**
+ * URL schemes of the editors whose Claude Code extension opens a conversation by link: VS Code,
+ * its Insiders build, and Kiro (its `urlProtocol` is `kiro`).
+ */
+const VSCODE_SCHEMES: Readonly<Record<string, string>> = { "com.microsoft.VSCode": "vscode", "com.microsoft.VSCodeInsiders": "vscode-insiders", [KIRO_BUNDLE]: "kiro" };
+/**
+ * The OS hands an editor's link to its last active window, so the link waits until the window
+ * the plan raised is that one: with two windows open, an immediate link could reach the other.
+ */
+export const LINK_DELAY_MS = 400;
 
 const activate = (bundle: string): Step => ({ cmd: OPEN, args: ["-b", bundle] });
 const openIn = (bundle: string, path: string): Step => ({ cmd: OPEN, args: ["-b", bundle, path] });
@@ -67,8 +75,12 @@ export function ideRootFor(cwd: string, ideRoots: string[]): string | undefined 
   return ideRoots.filter((root) => isWithin(cwd, root)).sort((a, b) => b.length - a.length)[0];
 }
 
-/** `transcript`: a deck session's Markdown transcript, its only window. */
-export function planFocus(s: Session, ideRoots: string[], bins: Executables, transcript?: string, os: DesktopOS = "darwin"): FocusPlan {
+/**
+ * `transcript`: a deck session's Markdown transcript, its only window. `link`: false when the
+ * window's companion opens a Claude Code conversation itself (Bridge.showInWindow), so the plan
+ * only raises the window.
+ */
+export function planFocus(s: Session, ideRoots: string[], bins: Executables, transcript?: string, os: DesktopOS = "darwin", link = true): FocusPlan {
   if (os === "win32" || os === "linux") return planByPath(s, ideRoots, bins, transcript, os);
   const plans: FocusPlan = [];
   const o = s.origin;
@@ -79,7 +91,7 @@ export function planFocus(s: Session, ideRoots: string[], bins: Executables, tra
     return plans;
   }
 
-  if (s.surface === "ide" && s.agent !== "kiro") return planVsCode(s);
+  if (s.surface === "ide" && s.agent !== "kiro") return planVsCode(s, link);
 
   if (s.surface === "ide") {
     // Opening the folder in the running Kiro raises the window that has it open (tested on
@@ -115,24 +127,21 @@ export function planFocus(s: Session, ideRoots: string[], bins: Executables, tra
 }
 
 /**
- * Windows and Linux have no bundle IDs to open a folder with: the Kiro app is started by path
- * with the folder, which hands it to the running Kiro (single instance, as in VS Code), and
- * that raises the window that has it open. Never without a folder: that may open a new window.
- * Terminals cannot be raised by session there; tmux panes are still selected on Linux.
+ * Claude Code's panel and Copilot chats in VS Code, Kiro (Claude Code's extension runs there too)
+ * or another editor: opening the window's own folder raises the window that has it (as for Kiro's
+ * chats), and Claude Code's extension then shows the conversation for
+ * `<scheme>://anthropic.claude-code/open?session=<id>` (CLAUDE_CODE.md section 11.4), which the OS
+ * hands to the editor's last active window: so the link waits LINK_DELAY_MS for the raise. Only
+ * the folder the agent names as its window's (`origin.project`) is opened, never cwd: cwd follows
+ * `cd`, and a folder no window has open, or the home folder of a window without one, would make
+ * the editor open a new window. Without a folder the app is only brought forward. Copilot has no
+ * link for a chat (yet).
  */
-/**
- * Claude Code's panel and Copilot chats in VS Code (or another editor): opening the window's own
- * folder raises the window that has it (as for Kiro), and Claude Code's extension then shows the
- * conversation for `vscode://anthropic.claude-code/open?session=<id>` (CLAUDE_CODE.md section
- * 11.4), which it looks up in the focused window. Only the folder the agent names as its window's
- * (`origin.project`) is opened, never cwd: cwd follows `cd`, and a folder no window has open, or
- * the home folder of a window without one, would make VS Code open a new window. Without a folder
- * the app is only brought forward. Copilot has no link for a chat (yet).
- */
-function planVsCode(s: Session): FocusPlan {
+function planVsCode(s: Session, withLink: boolean): FocusPlan {
   const bundle = s.origin.bundle || VSCODE_BUNDLE;
   const scheme = VSCODE_SCHEMES[bundle];
-  const link = s.agent === "claude" && scheme ? [{ cmd: OPEN, args: [`${scheme}://anthropic.claude-code/open?session=${encodeURIComponent(s.id)}`] }] : [];
+  const link: Step[] =
+    withLink && s.agent === "claude" && scheme ? [{ cmd: OPEN, args: [claudeSessionLink(scheme, s.id)], delayMs: LINK_DELAY_MS }] : [];
   const folder = windowFolder(s.origin.project, homedir());
   const plans: FocusPlan = [];
   if (folder) plans.push([openIn(bundle, folder), ...link]);
@@ -140,6 +149,17 @@ function planVsCode(s: Session): FocusPlan {
   return plans;
 }
 
+/** The link Claude Code's extension opens a conversation for (its URI handler, path `/open`). */
+export function claudeSessionLink(scheme: string, sessionId: string): string {
+  return `${scheme}://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * Windows and Linux have no bundle IDs to open a folder with: the Kiro app is started by path
+ * with the folder, which hands it to the running Kiro (single instance, as in VS Code), and
+ * that raises the window that has it open. Never without a folder: that may open a new window.
+ * Terminals cannot be raised by session there; tmux panes are still selected on Linux.
+ */
 function planByPath(s: Session, ideRoots: string[], bins: Executables, transcript: string | undefined, os: "win32" | "linux"): FocusPlan {
   const plans: FocusPlan = [];
   // VS Code sessions on Windows and Linux: not built yet (the Windows step); no plan beats Kiro's window.

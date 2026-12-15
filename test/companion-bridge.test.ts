@@ -470,6 +470,45 @@ describe("companion asks through the bridge", () => {
     expect(closedWith).toBe("");
   });
 
+  it("shows a Claude Code conversation in its Kiro window, never as a Kiro chat", async () => {
+    const id = "fdd0b04a-9eee-4f9f-b500-302f433175ef";
+    const CLAUDE_IN_KIRO = { ...IDE, agent: "claude" as const, project: "/Users/me/shop" };
+    bridge.registry.ingest({ hook_event_name: "UserPromptSubmit", session_id: id, cwd: "/Users/me/shop/src" }, CLAUDE_IN_KIRO, Date.now());
+
+    // Companion 0.10.0: the plan raises the window, and the window opens Claude Code's link itself.
+    const lines: unknown[] = [];
+    let opened = false;
+    const close = link.commands(
+      { pid: 4343, version: "0.10.0", folders: ["/Users/me/shop"], features: ["usage", "claude-session"] },
+      { onOpen: () => void (opened = true), onCommand: (c) => void lines.push(c), onClose: () => undefined },
+    );
+    await waitFor(() => (opened && bridge.companions.list().length === 1 ? true : undefined));
+    commands.length = 0;
+    expect(await bridge.focus(id)).toBe(true);
+    expect(commands).toEqual([{ cmd: "/usr/bin/open", args: ["-b", "dev.kiro.desktop", "/Users/me/shop"] }]);
+    await waitFor(() => (lines.length ? true : undefined));
+    expect(lines).toEqual([{ kind: "claude-session", sessionId: id }]);
+    close();
+    await waitFor(() => (bridge.companions.list().length === 0 ? true : undefined));
+
+    // An older companion: the plan opens Kiro's link for the conversation, and the window gets nothing.
+    const older: unknown[] = [];
+    opened = false;
+    const closeOlder = link.commands(
+      { pid: 4344, version: "0.9.0", folders: ["/Users/me/shop"], features: ["usage"] },
+      { onOpen: () => void (opened = true), onCommand: (c) => void older.push(c), onClose: () => undefined },
+    );
+    await waitFor(() => (opened && bridge.companions.list().length === 1 ? true : undefined));
+    commands.length = 0;
+    expect(await bridge.focus(id)).toBe(true);
+    expect(commands.map((c) => c.args.at(-1))).toEqual(["/Users/me/shop", `kiro://anthropic.claude-code/open?session=${id}`]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(older).toEqual([]);
+    closeOlder();
+    await waitFor(() => (bridge.companions.list().length === 0 ? true : undefined));
+    bridge.registry.dismiss(id);
+  });
+
   it("round-trips a live session setting through its owning companion", async () => {
     const received: unknown[] = [];
     let opened = false;

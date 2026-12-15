@@ -28,6 +28,7 @@ import {
   tileModel,
   type FeedbackKind,
   type RequestView,
+  type UsageView,
 } from "../render/tiles";
 
 const NOW = new Date(2026, 10, 10, 14, 0, 0).getTime();
@@ -76,7 +77,32 @@ const request: RequestView = {
   position: 1,
   total: 2,
 };
-const credits = { plan: "Pro Max", used: 2_970, limit: 5_000, percent: 59, resetDate: "2026-12-01", fetching: false, stale: false };
+const credits: UsageView = {
+  agent: "kiro",
+  plan: "Pro Max",
+  windows: [{ label: "credits", percent: 59, used: 2_970, limit: 5_000, resetsAt: "2026-12-01" }],
+  fetching: false,
+  stale: false,
+};
+// Claude Code's 5-hour and weekly limits, Copilot's AI credits; with badges, as on a deck that has seen several agents.
+const claudeLimits: UsageView = {
+  agent: "claude",
+  badge: true,
+  windows: [
+    { label: "5h", percent: 12, resetsAt: new Date(2026, 10, 10, 16, 30).toISOString() },
+    { label: "7d", percent: 41, resetsAt: new Date(2026, 10, 13, 10, 0).toISOString() },
+  ],
+  fetching: false,
+  stale: false,
+};
+const copilotLimits: UsageView = {
+  agent: "copilot",
+  badge: true,
+  plan: "Business",
+  windows: [{ label: "AI credits", percent: 37, used: 81.4, limit: 220, resetsAt: "2026-12-01" }],
+  fetching: false,
+  stale: false,
+};
 const today = { turns: 14, toolCalls: 386, turnMs: 5_700_000, allowed: 9, denied: 2 };
 const opus = { name: "Claude Opus 5.5", rate: 2 };
 const sonnet = { name: "Claude Sonnet 5.5", rate: 1.3 };
@@ -155,8 +181,10 @@ export function keyGallery(): Record<string, Picture[]> {
       keyPicture("gate-off", "Gate off: Kiro decides", renderGate("write", false, false)),
     ],
     usage: [
-      keyPicture("credits", "Credits this billing cycle", renderUsage(credits, at)),
-      keyPicture("credits-high", "Close to the limit", renderUsage({ ...credits, used: 4_620, percent: 92 }, at)),
+      keyPicture("credits", "Kiro credits this billing cycle", renderUsage(credits, at)),
+      keyPicture("credits-high", "Close to the limit", renderUsage({ ...credits, windows: [{ ...credits.windows[0]!, used: 4_620, percent: 92 }] }, at)),
+      keyPicture("limits-claude", "Claude Code: the 5-hour and weekly limits", renderUsage(claudeLimits, at)),
+      keyPicture("limits-copilot", "Copilot: AI credits this month", renderUsage(copilotLimits, at)),
       keyPicture("today", "Today's activity", renderToday(today)),
     ],
     deck: [
@@ -183,7 +211,7 @@ export function keyGallery(): Record<string, Picture[]> {
       feedback("model", "Model switched", "Sonnet 5.5"),
       feedback("steered", "Prompt sent as steering"),
       feedback("stopped", "Turn stopped"),
-      feedback("refreshed", "Credits refreshed"),
+      feedback("refreshed", "Usage refreshed"),
       feedback("nope", "Nothing to act on", "nothing waiting"),
     ],
   };
@@ -196,7 +224,8 @@ export function stripGallery(): Picture[] {
     dialPicture("dial-model", "Model dial: rotate to choose, push to apply", renderModelDial(sonnet, { pending: true, workspace: "billing", index: 2, count: 8 })),
     dialPicture("dial-effort", "Effort dial: rotate to change", renderEffortDial("high", ["low", "medium", "high", "xhigh", "max"], "billing")),
     dialPicture("dial-usage", "Usage dial: credits at a glance", renderUsageDial(credits, at)),
-    { file: "infobar", caption: "Neo infobar: what waits on you, and credits", svg: renderInfobar({ count: 3, approvals: 2, oldest: "api" }, 59, false), width: 232, height: 50 },
+    dialPicture("dial-usage-claude", "With several agents: the one closest to a limit, and its badge", renderUsageDial(claudeLimits, at)),
+    { file: "infobar", caption: "Neo infobar: what waits on you, and the plan limit closest to full", svg: renderInfobar({ count: 3, approvals: 2, oldest: "api" }, 59, false), width: 232, height: 50 },
     { file: "infobar-clear", caption: "Neo infobar with nothing waiting", svg: renderInfobar({ count: 0, approvals: 0 }, 59, false), width: 232, height: 50 },
   ];
 }

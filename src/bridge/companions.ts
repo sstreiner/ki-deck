@@ -19,7 +19,12 @@ export type CompanionCommand =
   | { kind: "terminal"; tty: string; pids?: number[] }
   | { kind: "set_config"; requestId: string; sessionId: string; configId: ConfigId; value: string }
   /** Ask the window's agent for the account's usage (`_kiro/account/getUsage`) and post the result back. */
-  | { kind: "usage"; requestId: string };
+  | { kind: "usage"; requestId: string }
+  /**
+   * Show a Claude Code conversation in this window: the window opens Claude Code's own link for
+   * it (`<scheme>://anthropic.claude-code/open?session=<id>`), made out to itself.
+   */
+  | { kind: "claude-session"; sessionId: string };
 
 export interface CompanionConfigResult {
   ok: boolean;
@@ -34,8 +39,11 @@ export interface CompanionUsageResult {
   error?: string;
 }
 
-/** Commands a companion understands beyond focus, terminal and set_config (it lists them in its hello). */
-export type CompanionFeature = "usage";
+/**
+ * Commands a companion understands beyond focus, terminal and set_config (it lists them in its
+ * hello): `usage` from 0.9.0, `claude-session` from 0.10.0.
+ */
+export type CompanionFeature = "usage" | "claude-session";
 
 export interface CompanionInfo {
   pid: number;
@@ -70,7 +78,7 @@ const MAX_FOLDERS = 64;
 const CONFIG_TIMEOUT_MS = 12_000;
 /** The companion gives Kiro's agent 10 s; a window that has not answered after this is skipped. */
 const USAGE_TIMEOUT_MS = 12_000;
-const FEATURES: readonly CompanionFeature[] = ["usage"];
+const FEATURES: readonly CompanionFeature[] = ["usage", "claude-session"];
 
 /** Reads the hello a companion sends when it opens its stream. Undefined when unusable. */
 export function parseCompanionInfo(value: unknown): CompanionInfo | undefined {
@@ -180,6 +188,11 @@ export class Companions {
       if (pending.sessionId === sessionId && pending.link !== owner) this.rejectPending(id, pending, "Kiro session moved to another window");
     }
     return true;
+  }
+
+  /** True when the window that owns the session has a companion that knows `feature`. */
+  supports(sessionId: string, cwd: string, feature: CompanionFeature): boolean {
+    return this.owner(sessionId, cwd)?.info.features?.includes(feature) === true;
   }
 
   /** Sends a command to the window that owns the session. False when no companion has it. */

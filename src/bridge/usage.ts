@@ -19,8 +19,8 @@ export interface UsageSnapshot {
   managedByAdmin: boolean;
 }
 
-export interface UsageState {
-  snapshot?: UsageSnapshot;
+export interface UsageState<T = UsageSnapshot> {
+  snapshot?: T;
   fetchedAt?: number;
   error?: string;
   errorAt?: number;
@@ -161,6 +161,8 @@ export interface UsageTiming {
   activeMs: number;
   /** Refresh interval otherwise; catches usage from other machines. */
   idleMs: number;
+  /** A nudge waits until this long after the last fetch (sources that start a program each time). */
+  minGapMs?: number;
 }
 
 /** How often the monitor checks whether a refresh is due. */
@@ -171,25 +173,28 @@ export const USAGE_RETRY_MS = 60_000;
 /**
  * Keeps a fresh usage snapshot while at least one key shows it. Refreshes when the snapshot is
  * older than the active or idle interval (or a minute after a failure), when nudged (a turn
- * ended), and on demand. Never runs two fetches at once.
+ * ended), and on demand. Never runs two fetches at once. `T`: Kiro's snapshot, or another
+ * agent's limits (agent-usage.ts).
  */
-export class UsageMonitor {
-  private current: UsageState = { fetching: false };
+export class UsageMonitor<T = UsageSnapshot> {
+  private current: UsageState<T> = { fetching: false };
   private inFlight?: Promise<boolean>;
   private watchers = 0;
   private timer?: NodeJS.Timeout;
   private nudgeAt?: number;
 
   constructor(
-    private readonly fetcher: () => Promise<UsageSnapshot>,
+    private readonly fetcher: () => Promise<T>,
     private readonly timing: () => UsageTiming,
     private readonly active: () => boolean,
     private readonly now: () => number,
     private readonly onChange: () => void,
     private readonly log: Logger,
+    /** Named in the log: "usage: claude: …". */
+    private readonly name = "",
   ) {}
 
-  get state(): UsageState {
+  get state(): UsageState<T> {
     return this.current;
   }
 
@@ -236,16 +241,17 @@ export class UsageMonitor {
 
   private tick(): void {
     const now = this.now();
-    if (this.nudgeAt !== undefined && now >= this.nudgeAt) {
+    const { fetchedAt = 0, errorAt = 0 } = this.current;
+    const { activeMs, idleMs, minGapMs = 0 } = this.timing();
+    const last = Math.max(fetchedAt, errorAt);
+    if (this.nudgeAt !== undefined && now >= this.nudgeAt && now - last >= minGapMs) {
       this.nudgeAt = undefined;
       void this.refresh();
       return;
     }
-    const { fetchedAt = 0, errorAt = 0 } = this.current;
-    const { activeMs, idleMs } = this.timing();
     let interval = this.active() ? activeMs : idleMs;
     if (errorAt > fetchedAt) interval = Math.max(interval, USAGE_RETRY_MS);
-    if (now - Math.max(fetchedAt, errorAt) >= interval) void this.refresh();
+    if (now - last >= interval) void this.refresh();
   }
 
   private async run(): Promise<boolean> {
@@ -257,7 +263,9 @@ export class UsageMonitor {
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.log.warn(`usage: ${message}`);
+      // The same failure again (gh not installed, say) is not worth a warning a minute.
+      const repeat = message === this.current.error && (this.current.errorAt ?? 0) > (this.current.fetchedAt ?? 0);
+      this.log[repeat ? "debug" : "warn"](`usage: ${this.name ? `${this.name}: ` : ""}${message}`);
       this.current = { ...this.current, error: message, errorAt: this.now(), fetching: false };
       return false;
     } finally {

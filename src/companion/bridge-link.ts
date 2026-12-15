@@ -229,6 +229,10 @@ export function parseCommand(line: string): CompanionCommand | undefined {
       return { kind: "set_config", requestId: value.requestId, sessionId: value.sessionId, configId: value.configId, value: value.value };
     }
     if (value.kind === "usage" && bounded(value.requestId, 80)) return { kind: "usage", requestId: value.requestId };
+    // Claude Code's session IDs are UUIDs; nothing else goes into the link.
+    if (value.kind === "claude-session" && typeof value.sessionId === "string" && /^[0-9A-Za-z-]{1,80}$/.test(value.sessionId)) {
+      return { kind: "claude-session", sessionId: value.sessionId };
+    }
   } catch {
     // a partial or foreign line
   }

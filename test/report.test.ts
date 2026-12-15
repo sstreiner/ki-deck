@@ -54,15 +54,50 @@ describe("activity report", () => {
   });
 
   it("is a self-contained page with no scripts, no commands and escaped names", () => {
-    const html = renderReport({ stats: summarize(DAYS), now: new Date(2026, 10, 10, 18, 0), presentation: false, version: "test", credits: { plan: "Pro Max", used: 2970, limit: 5000, percent: 59, resetDate: "2026-12-01" } });
+    const limits = [{ agent: "kiro" as const, plan: "Pro Max", windows: [{ label: "credits", used: 2970, limit: 5000, percent: 59, resetsAt: "2026-12-01" }] }];
+    const html = renderReport({ stats: summarize(DAYS), now: new Date(2026, 10, 10, 18, 0), presentation: false, version: "test", limits });
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("Content-Security-Policy");
     expect(html).not.toMatch(/<script|<link|src="http|@import/);
     expect(html).not.toContain("rm -rf"); // ledger summaries never reach the report
     expect(html).toContain("infra&lt;script&gt;");
-    expect(html).toContain("2,970 of 5,000");
+    expect(html).toContain("<h1>Agent activity</h1>");
+    expect(html).toContain("Pro Max, 2,970 of 5,000, resets Dec 1");
     expect(html).toContain("Last 3 days");
     expect(html).toContain("0.25");
+  });
+
+  it("has a card for each agent's limits, and an agents table once more than one agent worked", () => {
+    const limits = [
+      { agent: "kiro" as const, plan: "Pro", windows: [{ label: "credits", used: 250, limit: 1000, percent: 25, resetsAt: "2026-12-01" }], overage: { amount: 3.2, currency: "USD" } },
+      { agent: "claude" as const, windows: [{ label: "5h", percent: 12 }, { label: "7d", percent: 41, resetsAt: new Date(2026, 10, 13, 10).toISOString() }] },
+      { agent: "copilot" as const, plan: "Business", windows: [{ label: "AI credits", used: 1, limit: 22_000, percent: 0.006, resetsAt: "2027-01-01" }] },
+      { agent: "copilot" as const, plan: "Enterprise", windows: [] },
+    ];
+    const day: ReportDay = {
+      date: "2026-11-10",
+      text: [
+        line({ event: "PreToolUse", session: "k", category: "shell" }),
+        line({ event: "Stop", session: "k", turnMs: 60_000 }),
+        line({ event: "PreToolUse", session: "c", agent: "claude", category: "shell" }),
+        line({ event: "Decision", session: "c", agent: "claude", decision: "deny", by: "mobile" }),
+        line({ event: "Stop", session: "c", agent: "claude", turnMs: 120_000 }),
+      ].join("\n"),
+    };
+    const stats = summarize([day]);
+    expect(stats.agents).toEqual([
+      { name: "Claude Code", tone: "claude", sessions: 1, turns: 1, turnMs: 120_000, toolCalls: 1, allowed: 0, denied: 1 },
+      { name: "Kiro", tone: "kiro", sessions: 1, turns: 1, turnMs: 60_000, toolCalls: 1, allowed: 0, denied: 0 },
+    ]);
+    const html = renderReport({ stats, now: new Date(2026, 10, 10, 18), presentation: false, version: "test", limits });
+    expect(html).toContain("Pro, 250 of 1,000, resets Dec 1, +$3.20 over the plan");
+    expect(html).toContain('<div class="label">Claude Code limits</div><div class="value">41%</div><div class="note">5h 12%, 7d 41%, 7d resets Nov 13, 10:00</div>');
+    expect(html).toContain('<div class="label">Copilot AI credits</div><div class="value">0%</div><div class="note">Business, 1 of 22,000, resets Jan 1</div>');
+    expect(html).toContain('<div class="value">–</div><div class="note">Enterprise</div>');
+    expect(html).toContain("<h2>Agents</h2>");
+    expect(html).toContain('<span class="fill swatch t-claude"></span>Claude Code</td><td>1</td><td>1</td>');
+    // One agent: no table.
+    expect(renderReport({ stats: summarize(DAYS), now: new Date(2026, 10, 10), presentation: false, version: "test" })).not.toContain("<h2>Agents</h2>");
   });
 
   it("hides workspace names in presentation mode", () => {

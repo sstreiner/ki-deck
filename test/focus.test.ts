@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Companions, parseCompanionInfo } from "../src/bridge/companions";
-import { ideRootFor, planFocus } from "../src/bridge/focus";
+import { ideRootFor, LINK_DELAY_MS, planFocus } from "../src/bridge/focus";
 import type { Origin, Session } from "../src/bridge/sessions";
 
 function session(surface: Session["surface"], origin: Partial<Origin>, cwd = "/Users/me/shop"): Session {
@@ -70,17 +70,30 @@ describe("planFocus for VS Code sessions", () => {
     agent,
   });
 
-  it("raises the VS Code window of the window's folder (not cwd), then opens the Claude Code conversation by link", () => {
-    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"] };
+  it("raises the VS Code window of the window's folder (not cwd), then opens the Claude Code conversation by link once it is up", () => {
+    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"], delayMs: LINK_DELAY_MS };
     expect(planFocus(vscode("claude"), [], bins)).toEqual([
       [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode", "/Users/me/shop"] }, link],
       [{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }, link],
     ]);
+    expect(LINK_DELAY_MS).toBe(400);
   });
 
-  it("uses the Insiders scheme there, and no link in an editor it does not know", () => {
+  it("uses the Insiders scheme there, Kiro's in Kiro, and no link in an editor it does not know", () => {
     expect(planFocus(vscode("claude", "com.microsoft.VSCodeInsiders"), [], bins)[0]![1]!.args[0]).toMatch(/^vscode-insiders:\/\//);
     expect(planFocus(vscode("claude", "com.todesktop.230313mzl4w4u92"), [], bins)[0]).toHaveLength(1);
+    // Claude Code's panel in Kiro: Kiro's window, Kiro's scheme; never Kiro's own chat.
+    expect(planFocus(vscode("claude", "dev.kiro.desktop"), [], bins)[0]).toEqual([
+      { cmd: "/usr/bin/open", args: ["-b", "dev.kiro.desktop", "/Users/me/shop"] },
+      { cmd: "/usr/bin/open", args: ["kiro://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"], delayMs: LINK_DELAY_MS },
+    ]);
+  });
+
+  it("only raises the window when its companion opens the conversation", () => {
+    expect(planFocus(vscode("claude", "dev.kiro.desktop"), [], bins, undefined, "darwin", false)).toEqual([
+      [{ cmd: "/usr/bin/open", args: ["-b", "dev.kiro.desktop", "/Users/me/shop"] }],
+      [{ cmd: "/usr/bin/open", args: ["-b", "dev.kiro.desktop"] }],
+    ]);
   });
 
   it("only raises the window for Copilot, and never opens Kiro", () => {
@@ -92,7 +105,7 @@ describe("planFocus for VS Code sessions", () => {
   });
 
   it("opens no folder for a window without one, which would make VS Code open a new window", () => {
-    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"] };
+    const link = { cmd: "/usr/bin/open", args: ["vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef"], delayMs: LINK_DELAY_MS };
     for (const project of [homedir(), join(homedir(), ".copilot", "chats", "b30156c1-557e-4051-ab22-dc460474bd58"), ""]) {
       expect(planFocus(vscode("claude", "com.microsoft.VSCode", project), [], bins)).toEqual([[{ cmd: "/usr/bin/open", args: ["-b", "com.microsoft.VSCode"] }, link]]);
     }
@@ -164,6 +177,15 @@ describe("Companions", () => {
     expect(c.send("s9", "", { kind: "focus", sessionId: "s9" })).toBe(false);
   });
 
+  it("knows whether the window of a session has a companion with a feature", () => {
+    const c = new Companions();
+    c.add({ ...info(1, "/Users/me/shop"), features: ["usage", "claude-session"] }, () => undefined);
+    c.add({ ...info(2, "/Users/me/api"), features: ["usage"] }, () => undefined);
+    expect(c.supports("c1", "/Users/me/shop", "claude-session")).toBe(true);
+    expect(c.supports("c1", "/Users/me/api", "claude-session")).toBe(false); // companion 0.9.0
+    expect(c.supports("c1", "/elsewhere", "usage")).toBe(false);
+  });
+
   it("forgets a stream when it closes; after a reload the newest stream wins", () => {
     const c = new Companions();
     const old: string[] = [];
@@ -180,6 +202,7 @@ describe("Companions", () => {
     expect(parseCompanionInfo({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop", 7, "relative"] })).toEqual({ pid: 71769, version: "0.4.0", folders: ["/Users/me/shop"], features: [] });
     // Only features the bridge knows are kept.
     expect(parseCompanionInfo({ pid: 71769, version: "0.9.0", folders: [], features: ["usage", "run_anything", 7] })?.features).toEqual(["usage"]);
+    expect(parseCompanionInfo({ pid: 71769, version: "0.10.0", folders: [], features: ["claude-session", "usage"] })?.features).toEqual(["usage", "claude-session"]);
     expect(parseCompanionInfo({ pid: 71769, version: "0.9.0", folders: [], features: "usage" })?.features).toEqual([]);
     expect(parseCompanionInfo({ pid: 1, folders: [] })).toBeUndefined();
     expect(parseCompanionInfo({ pid: "71769" })).toBeUndefined();

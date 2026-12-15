@@ -27,7 +27,7 @@ import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
 import { newerInstalled } from "./update";
 
 /** Must equal extension/package.json "version" (a test checks). Traced at start for `doctor`. */
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 const EXTENSION_ID = "sstreiner.ki-deck-companion";
 /** Kiro's agent extension, which starts each window's agent (and decides then whether hooks run). */
 const KIRO_AGENT_ID = "kiro.kiroAgent";
@@ -130,7 +130,7 @@ function openCommands(): void {
   const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
   let opened = false;
   closeCommands = link.commands(
-    { pid: process.pid, version: VERSION, folders, features: ["usage"] },
+    { pid: process.pid, version: VERSION, folders, features: ["usage", "claude-session"] },
     {
       onOpen: () => {
         opened = true;
@@ -177,12 +177,23 @@ async function runCommand(command: CompanionCommand): Promise<void> {
       return;
     }
     if (command.kind === "usage") return await reportUsage(command.requestId);
+    if (command.kind === "claude-session") return await showClaudeSession(command.sessionId);
     await setSessionConfig(command);
   } catch (err) {
-    const target =
-      command.kind === "focus" ? command.sessionId : command.kind === "terminal" ? terminalLabel(command) : command.kind === "usage" ? "the account" : command.sessionId;
+    const target = command.kind === "terminal" ? terminalLabel(command) : command.kind === "usage" ? "the account" : command.sessionId;
     log(`could not run ${command.kind} for ${target}: ${String(err)}`);
   }
+}
+
+/**
+ * Shows a Claude Code conversation in this window, through Claude Code's own link (its URI
+ * handler, `/open?session=<id>`). asExternalUri makes the link out to this window, so with
+ * several windows open it does not land in the one that happened to be active.
+ */
+async function showClaudeSession(sessionId: string): Promise<void> {
+  const link = vscode.Uri.from({ scheme: vscode.env.uriScheme, authority: "anthropic.claude-code", path: "/open", query: `session=${encodeURIComponent(sessionId)}` });
+  const opened = await vscode.env.openExternal(await vscode.env.asExternalUri(link));
+  log(`SHOW Claude Code session ${sessionId}${opened ? "" : ": the link was not opened"}`);
 }
 
 /**

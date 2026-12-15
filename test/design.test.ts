@@ -9,6 +9,7 @@ import { cellImage, controlImage, keyGallery, stripGallery } from "../src/docs/g
 import {
   AGENT_COLORS,
   COLORS,
+  contrast,
   formatContext,
   gradientStops,
   oklch,
@@ -213,8 +214,11 @@ describe("palette", () => {
   it("makes the keys with white text equally bright, and the light keys light enough for dark text", () => {
     const l = [COLORS.red, COLORS.magenta, COLORS.blue].map((c) => oklch(c).l);
     expect(Math.max(...l) - Math.min(...l)).toBeLessThan(0.01);
-    // Above OKLCH L 0.73 dark text reads better than white.
-    for (const c of [COLORS.green, COLORS.amber, AGENT_COLORS.claude, AGENT_COLORS.copilot]) expect(oklch(c).l, c).toBeGreaterThan(0.73);
+    // The light ones carry dark text: it must read clearly better on them than white would.
+    for (const c of [COLORS.green, COLORS.amber, AGENT_COLORS.claude, AGENT_COLORS.copilot]) {
+      expect(oklch(c).l, c).toBeGreaterThan(0.7);
+      expect(contrast(COLORS.ink, c) / contrast(COLORS.white, c), c).toBeGreaterThan(2);
+    }
   });
 
   it("keeps the deeper and softer steps on their color's hue", () => {
@@ -262,7 +266,7 @@ describe("dials and the infobar", () => {
     expect(renderModelDial({ name: "Claude Sonnet 5.5", rate: 1.3 }, { pending: true, index: 1, count: 4 })).toContain("PUSH TO APPLY");
     expect(renderModelDial(undefined, { pending: false, index: 0, count: 0 })).toContain("no deck session");
     expect(renderEffortDial("high", ["low", "medium", "high"])).toContain(">high<");
-    expect(renderUsageDial({ used: 10, limit: 100, percent: 10, fetching: false, stale: false }, new Date())).toContain("10 / 100");
+    expect(renderUsageDial({ agent: "kiro", windows: [{ label: "credits", used: 10, limit: 100, percent: 10 }], fetching: false, stale: false }, new Date())).toContain("10 / 100");
   });
 
   it("draw the Neo infobar at 232 x 50 with what waits and the credits", () => {

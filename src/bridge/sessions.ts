@@ -72,6 +72,10 @@ export interface ToolCall {
   expectGate?: boolean;
   /** A gate request for this call reached the bridge. */
   gated?: boolean;
+  /** The deck allowed it, so the agent runs it without a prompt of its own: it never "may need you". */
+  allowed?: boolean;
+  /** The user looked at the session while this call showed "Needs you?" (a press): it stops asking for attention. */
+  seen?: boolean;
 }
 
 /** Tool calls in gated categories that ran without their gate hook asking the deck. */
@@ -153,13 +157,22 @@ export function toolKey(name: string, input: unknown): string {
   return `${name}:${digest.slice(0, 16)}`;
 }
 
+/**
+ * A call that has run long enough that the agent may be showing its own prompt for it. Not one
+ * the deck allowed (no prompt follows), and not one the user already looked at: a long build
+ * would otherwise hold the Inbox's first place until it ends.
+ */
+function mayNeedYou(t: ToolCall, now: number, mayNeedYouMs: number): boolean {
+  return PROMPTING.has(t.category) && !t.allowed && !t.seen && now - t.since >= mayNeedYouMs;
+}
+
 export function attentionOf(s: Session, now: number, mayNeedYouMs: number): Attention | undefined {
   if (s.ungated) {
     const u = s.ungated;
     return { kind: "ungated", since: u.at, detail: `${u.category}: ${u.summary}`, category: u.category };
   }
   if (s.state === "working" || s.state === "stale") {
-    const waiting = s.pending.find((t) => PROMPTING.has(t.category) && now - t.since >= mayNeedYouMs);
+    const waiting = s.pending.find((t) => mayNeedYou(t, now, mayNeedYouMs));
     if (waiting) return { kind: "may-need-you", since: waiting.since };
   }
   if (s.state === "done" && !s.acknowledged && s.doneAt !== undefined) return { kind: "done", since: s.doneAt };
@@ -327,13 +340,31 @@ export class SessionRegistry {
     return first;
   }
 
-  /** The user has seen the session: clears a finished turn and an ungated alert. */
-  acknowledge(id: string): boolean {
+  /** The deck allowed this call: the agent runs it without asking. */
+  toolAllowed(id: string, toolName: string, input: unknown): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const key = toolKey(toolName, input);
+    const call = s.pending.find((t) => t.key === key && !t.allowed) ?? s.pending.find((t) => t.name === toolName && !t.allowed);
+    if (call) call.allowed = true;
+  }
+
+  /**
+   * The user has seen the session (a press on its key or the Inbox): clears a finished turn, an
+   * ungated alert, and "Needs you?" for the calls showing it at `now` (they keep running).
+   */
+  acknowledge(id: string, now: number): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
     let changed = false;
     if (s.ungated) {
       s.ungated = undefined;
+      changed = true;
+    }
+    const mayNeedYouMs = this.options.mayNeedYouMs();
+    for (const t of s.pending) {
+      if (!mayNeedYou(t, now, mayNeedYouMs)) continue;
+      t.seen = true;
       changed = true;
     }
     if (s.state === "done" && !s.acknowledged) {

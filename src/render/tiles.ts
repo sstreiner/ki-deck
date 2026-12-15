@@ -10,6 +10,7 @@
 // - Only SVG features every renderer handles: paths, circles, rects, text, linear gradients,
 //   opacity and transforms (no patterns, filters, clip paths, CSS or currentColor).
 
+import { headline, limitsTitle, type LimitWindow } from "../bridge/limits";
 import { formatDuration } from "../bridge/notify";
 import type { Agent, Attention, Session, Surface } from "../bridge/sessions";
 import { customGlyph, drawGlyph } from "./agent-icons";
@@ -187,7 +188,7 @@ function pill(right: number, y: number, value: string, bg: string, fg: string): 
 const AGENT_LOOK: Record<Agent, { bg: string; fg: string; glyph: IconName }> = {
   kiro: { bg: AGENT_COLORS.kiro, fg: COLORS.white, glyph: "ghost" },
   claude: { bg: AGENT_COLORS.claude, fg: COLORS.ink, glyph: "spark" },
-  copilot: { bg: AGENT_COLORS.copilot, fg: COLORS.ink, glyph: "pilotCat" },
+  copilot: { bg: AGENT_COLORS.copilot, fg: COLORS.ink, glyph: "cat" },
 };
 
 const SURFACE_ICON: Record<Surface, IconName> = { ide: "window", cli: "prompt", deck: "grid" };
@@ -211,13 +212,28 @@ function agentBadge(right: number, y: number, mark: Mark): string {
   const w = 56;
   const x = right - w;
   const mid = y + BADGE_H / 2;
-  const id = `ag${mark.agent}`;
   return (
-    `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(look.bg, 0.14)}"/><stop offset="1" stop-color="${shade(look.bg, -0.14)}"/></linearGradient></defs>` +
-    `<rect x="${x}" y="${y + 1.5}" width="${w}" height="${BADGE_H}" rx="${BADGE_H / 2}" fill="#000000" fill-opacity="0.32"/>` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${BADGE_H}" rx="${BADGE_H / 2}" fill="url(#${id})" stroke="#ffffff" stroke-width="2"/>` +
+    badgeShape(x, y, w, mark.agent) +
     agentGlyph(mark.agent, x + 17, mid, 20, look.fg, 1, 2.3) +
     icon(SURFACE_ICON[mark.surface], right - 15, mid, 14, look.fg, { opacity: 0.9, width: 2.4 })
+  );
+}
+
+/** The badge with the glyph alone, on keys about an agent's account rather than a session (Usage). */
+function agentChip(right: number, y: number, agent: Agent): string {
+  const w = 38;
+  const x = right - w;
+  return badgeShape(x, y, w, agent) + agentGlyph(agent, x + w / 2, y + BADGE_H / 2, 20, AGENT_LOOK[agent].fg, 1, 2.3);
+}
+
+/** The badge itself: the agent's color as a gradient, a white rim and a soft shadow. */
+function badgeShape(x: number, y: number, w: number, agent: Agent): string {
+  const bg = AGENT_LOOK[agent].bg;
+  const id = `ag${agent}`;
+  return (
+    `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(bg, 0.14)}"/><stop offset="1" stop-color="${shade(bg, -0.14)}"/></linearGradient></defs>` +
+    `<rect x="${x}" y="${y + 1.5}" width="${w}" height="${BADGE_H}" rx="${BADGE_H / 2}" fill="#000000" fill-opacity="0.32"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${BADGE_H}" rx="${BADGE_H / 2}" fill="url(#${id})" stroke="#ffffff" stroke-width="2"/>`
   );
 }
 
@@ -295,13 +311,12 @@ const ICONS = {
   prompt: "M4 6.5l6 5.5-6 5.5 M12.5 18h7.5",
   grid: "M3.5 3.5h7v7h-7Z M13.5 3.5h7v7h-7Z M3.5 13.5h7v7h-7Z M13.5 13.5h7v7h-7Z",
   // The agents' glyphs, drawn for ki-deck: a ghost with a wavy hem (Kiro), a burst of ten rays
-  // (Claude Code), a cat's head in pilot goggles, with whiskers (Copilot). They read at 20 px in
-  // the badge and at 94 px behind the key.
+  // (Claude Code), a cat's head with whiskers and no face (Copilot). They read at 20 px in the
+  // badge and at 94 px behind the key.
   ghost: "M5 20V11a7 7 0 0 1 14 0v9q-1.17-1.5-2.33 0t-2.34 0q-1.16-1.5-2.33 0t-2.33 0q-1.17-1.5-2.34 0t-2.33 0Z M9.5 10.3v1.6 M14.5 10.3v1.6",
   spark: burst(10, 2.6, 9.8, 6.8),
-  pilotCat:
+  cat:
     "M4.6 9.6L4.2 3.6 9 6.6Q12 5.7 15 6.6L19.8 3.6 19.4 9.6C20.9 12.1 20.4 15.9 18.4 17.9 16.6 19.7 14.4 20.6 12 20.6S7.4 19.7 5.6 17.9C3.6 15.9 3.1 12.1 4.6 9.6Z " +
-    "M9 10.1a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 1 0 0-4.6Z M15 10.1a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 1 0 0-4.6Z M11.3 12.4h1.4 " +
     "M1.6 15.4l4 .5 M2.2 18.6l3.7-1.2 M22.4 15.4l-4 .5 M21.8 18.6l-3.7-1.2",
   back: "M10 6l-6 6 6 6 M4 12h16",
   spinner: "",
@@ -776,51 +791,76 @@ export function flow(value: string, width: number, rows: number, columns: number
   return Array.from({ length: columns }, (_, c) => lines.slice(c * rows, (c + 1) * rows));
 }
 
-// ---- Usage: credits and today --------------------------------------------------------------
+// ---- Usage: plan limits and today ----------------------------------------------------------
 
+/** What a Usage key shows: one agent's plan limits as last read (src/bridge/agent-usage.ts). */
 export interface UsageView {
+  agent: Agent;
+  /** The deck shows more than one agent: the agent's badge goes where the plan is. */
+  badge?: boolean;
   plan?: string;
-  used?: number;
-  limit?: number;
-  percent?: number;
-  resetDate?: string; // YYYY-MM-DD
-  overageCharges?: number;
-  currency?: string;
+  windows: LimitWindow[];
+  overage?: { amount: number; currency: string };
   error?: string;
   fetching: boolean;
   stale: boolean; // the numbers are older than two refresh intervals
 }
+
 
 /** Green below 70 %, amber below 90 %, red from 90 %. */
 export function usageColor(percent: number): string {
   return percent >= 90 ? COLORS.red : percent >= 70 ? COLORS.amber : COLORS.green;
 }
 
-/** Credits used this billing cycle as a ring, with used of limit and the reset date. */
+/**
+ * The ring's window (the one closest to its limit) and the two lines under it: used of the
+ * limit, or with several windows the two fullest ("5h 0% · 7d 29%"); then overage charges, or
+ * when the ring's window resets.
+ */
+function usageLines(v: UsageView, now: Date): { top: LimitWindow; detail: string; note: string; over: boolean } | undefined {
+  const top = headline(v);
+  if (!top) return undefined;
+  let detail = "";
+  if (v.windows.length > 1) {
+    const fullest = new Set([...v.windows].sort((a, b) => b.percent - a.percent).slice(0, 2));
+    detail = v.windows.filter((w) => fullest.has(w)).map((w) => `${w.label} ${Math.round(w.percent)}%`).join(" · ");
+  } else if (top.used !== undefined) {
+    detail = top.limit ? `${formatCount(top.used)} / ${formatCount(top.limit)}` : formatCount(top.used);
+  }
+  const over = v.overage && v.overage.amount > 0 ? `+${formatMoney(v.overage.amount, v.overage.currency)}` : "";
+  const note = over || (top.resetsAt ? `resets ${formatResetAt(top.resetsAt, now)}` : "");
+  return { top, detail, note, over: over !== "" };
+}
+
+/** An agent's plan limits as a ring (the fullest one), with the numbers and when it resets. */
 export function renderUsage(v: UsageView, now: Date): string {
   const fg = COLORS.white;
-  if (v.percent === undefined || v.used === undefined) {
+  const title = limitsTitle(v.agent, v.windows);
+  const lines = usageLines(v, now);
+  const chip = v.badge ? agentChip(134, 6, v.agent) : "";
+  if (!lines) {
     const status = v.fetching ? "loading…" : v.error ? "unavailable" : "no data";
     return key(
       COLORS.slate,
-      label("Credits", fg) +
-        // A fetch takes well under a second and this key redraws rarely: a still spinner says "loading".
+      (v.badge ? text(12, 25, title.toUpperCase(), 13, fg, "start", "bold", TEXT_OPACITY.label) + chip : label(title, fg)) +
+        // A fetch takes a second or two and this key redraws rarely: a still spinner says "loading".
         (v.fetching ? icon("spinner", 72, 66, 40, fg) : icon("gauge", 72, 66, 40, fg, { opacity: 0.6 })) +
         text(72, 112, status, 16, fg, "middle", "bold", 0.9) +
         (v.error && !v.fetching ? text(72, 133, "press to retry", 13, fg, "middle", "normal", 0.75) : ""),
     );
   }
-  const pct = Math.round(v.percent);
-  const over = v.overageCharges && v.overageCharges > 0 ? `+${formatMoney(v.overageCharges, v.currency)}` : "";
-  const reset = v.resetDate ? `resets ${formatResetDate(v.resetDate, now)}` : "";
+  const { top, detail, over } = lines;
+  // With the badge in the corner, "old" takes the bottom line.
+  const note = v.badge && v.stale ? "old" : lines.note;
+  const pct = Math.round(top.percent);
   return key(
     COLORS.night,
-    text(12, 23, "CREDITS", 12, fg, "start", "bold", 0.75) +
-      text(132, 23, v.stale ? "old" : (v.plan ?? ""), 12, fg, "end", "normal", 0.65) +
-      ring(72, 66, 31, 9, v.percent / 100, usageColor(v.percent)) +
+    text(12, 23, title.toUpperCase(), 12, fg, "start", "bold", 0.75) +
+      (chip || text(132, 23, v.stale ? "old" : (v.plan ?? ""), 12, fg, "end", "normal", 0.65)) +
+      ring(72, 66, 31, 9, top.percent / 100, usageColor(top.percent)) +
       text(72, 74, `${pct}%`, pct >= 100 ? 21 : 24, fg, "middle", "bold") +
-      text(72, 117, v.limit ? `${formatCount(v.used)} / ${formatCount(v.limit)}` : formatCount(v.used), 15, fg, "middle") +
-      text(72, 136, over || reset, 13, over ? COLORS.redSoft : fg, "middle", "normal", over ? 1 : 0.8),
+      text(72, 117, detail, [...detail].length > 15 ? 13 : 15, fg, "middle") +
+      text(72, 136, note, 13, over && note === lines.note ? COLORS.redSoft : fg, "middle", "normal", over ? 1 : 0.8),
   );
 }
 
@@ -1147,26 +1187,35 @@ export function renderEffortDial(
   return strip(enabled ? COLORS.panel : COLORS.dim, text(10, 22, "EFFORT", 11, fg, "start", "bold", enabled ? 0.8 : 0.45) + bars + text(100, 88, effort, 17, fg, "middle", "bold", enabled ? 1 : 0.62));
 }
 
-/** The usage dial: credits as a ring and numbers. */
+/** The usage dial: an agent's plan limits as a ring and numbers, as on the Usage key. */
 export function renderUsageDial(v: UsageView, now: Date): string {
   const fg = COLORS.white;
-  if (v.percent === undefined || v.used === undefined) {
-    return strip(COLORS.slate, icon("gauge", 40, 50, 30, fg, { opacity: 0.6 }) + text(70, 56, v.fetching ? "loading credits…" : "credits unavailable", 14, fg, "start", "normal", 0.85));
+  // "credits", "limits", but "AI credits".
+  const title = limitsTitle(v.agent, v.windows).replace(/^[A-Z][a-z]/, (m) => m.toLowerCase());
+  const lines = usageLines(v, now);
+  const chip = v.badge ? agentChip(194, 6, v.agent) : "";
+  if (!lines) {
+    return strip(COLORS.slate, icon("gauge", 40, 50, 30, fg, { opacity: 0.6 }) + text(70, 56, v.fetching ? `loading ${title}…` : `${title} unavailable`, 14, fg, "start", "normal", 0.85) + chip);
   }
+  const { top, detail, note, over } = lines;
   return strip(
     COLORS.night,
-    ring(44, 50, 30, 8, v.percent / 100, usageColor(v.percent)) +
-      text(44, 57, `${Math.round(v.percent)}%`, 18, fg, "middle", "bold") +
-      text(90, 34, "CREDITS", 11, fg, "start", "bold", 0.75) +
-      text(90, 56, v.limit ? `${formatCount(v.used)} / ${formatCount(v.limit)}` : formatCount(v.used), 15, fg, "start", "bold") +
-      text(90, 76, v.resetDate ? `resets ${formatResetDate(v.resetDate, now)}` : (v.plan ?? ""), 12, fg, "start", "normal", 0.75),
+    ring(44, 50, 30, 8, top.percent / 100, usageColor(top.percent)) +
+      text(44, 57, `${Math.round(top.percent)}%`, 18, fg, "middle", "bold") +
+      text(90, 34, title.toUpperCase(), 11, fg, "start", "bold", 0.75) +
+      text(90, 56, detail, [...detail].length > 12 ? 13 : 15, fg, "start", "bold") +
+      text(90, 76, note || (v.plan ?? ""), 12, over ? COLORS.redSoft : fg, "start", "normal", over ? 1 : 0.75) +
+      chip,
   );
 }
 
 // ---- Stream Deck Neo infobar (232 x 50) ----------------------------------------------------
 
-/** The Neo infobar: what waits on you, and credits. */
-export function renderInfobar(inbox: { count: number; approvals: number; oldest?: string }, credits: number | undefined, presentation: boolean): string {
+/**
+ * The Neo infobar: what waits on you, and the plan limit closest to full (`credits`, in percent).
+ * `agent`: whose limit, drawn as its glyph once the deck has seen more than one agent.
+ */
+export function renderInfobar(inbox: { count: number; approvals: number; oldest?: string }, credits: number | undefined, presentation: boolean, agent?: Agent): string {
   const fg = COLORS.white;
   const busy = inbox.count > 0;
   const left = busy
@@ -1179,7 +1228,9 @@ export function renderInfobar(inbox: { count: number; approvals: number; oldest?
       ? ""
       : `<rect x="164" y="30" width="58" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.2"/>` +
         `<rect x="164" y="30" width="${(Math.max(0, Math.min(1, credits / 100)) * 58).toFixed(1)}" height="7" rx="3.5" fill="${usageColor(credits)}"/>` +
-        text(222, 22, `${Math.round(credits)}%`, 14, fg, "end", "bold");
+        text(222, 22, `${Math.round(credits)}%`, 14, fg, "end", "bold") +
+        // White, as the text: the bar turns red when something waits, and agent colors clash with it.
+        (agent ? agentGlyph(agent, 172, 17, 16, fg, 0.9, 2.4) : "");
   return canvas(232, 50, busy ? COLORS.red : COLORS.night, left + right);
 }
 
@@ -1191,9 +1242,10 @@ export function formatCredits(credits: number): string {
   return `${value} cr`;
 }
 
-/** 2826.17 -> "2,826", 12400 -> "12.4k". */
+/** 2826.17 -> "2,826", 12400 -> "12.4k", 22000 -> "22k"; below 10 with a fraction, two decimals: 0.33 -> "0.33". */
 export function formatCount(n: number): string {
-  if (n >= 10_000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, "")}k`;
+  if (n < 10 && !Number.isInteger(n)) return Number(n.toFixed(2)).toString();
   return Math.round(n).toLocaleString("en-US");
 }
 
@@ -1212,6 +1264,20 @@ export function formatResetDate(isoDate: string, now: Date): string {
   if (days === 1) return "tomorrow";
   if (days > 1 && days < 7) return `in ${days} days`;
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+/**
+ * When a limit resets: a date as formatResetDate does; a date and time within the next 24 hours
+ * as the local time ("16:00"), later as its local date.
+ */
+export function formatResetAt(at: string, now: Date): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(at)) return formatResetDate(at, now);
+  const t = new Date(at);
+  if (Number.isNaN(t.getTime())) return at;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const ahead = t.getTime() - now.getTime();
+  if (ahead > 0 && ahead < 86_400_000) return `${two(t.getHours())}:${two(t.getMinutes())}`;
+  return formatResetDate(`${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())}`, now);
 }
 
 /** Greedy word wrap into at most `maxLines` lines of `width` characters; the last line is truncated. */

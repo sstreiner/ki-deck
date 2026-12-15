@@ -23,6 +23,8 @@ export interface Step {
   args: string[];
   /** Added to the environment of the command. */
   env?: Record<string, string>;
+  /** Wait this long before running it (a window raised by the step before needs a moment). */
+  delayMs?: number;
 }
 
 const OPEN = "/usr/bin/open";

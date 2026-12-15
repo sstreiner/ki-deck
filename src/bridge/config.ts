@@ -18,8 +18,11 @@ export interface Config {
   };
   attention: { mayNeedYouSeconds: number };
   usage: {
-    activeSeconds: number; // credits refresh while an agent is working
+    activeSeconds: number; // credits refresh while an agent is working (Claude Code and Copilot: 60 s at the least)
     refreshMinutes: number; // credits refresh otherwise
+    claude: boolean; // Claude Code's plan limits (`claude -p /usage`) once Claude Code was seen
+    copilot: boolean; // Copilot's AI credits (`gh api /copilot_internal/user`, a private endpoint) once Copilot was seen
+    copilotAccount: string; // the gh login to ask for Copilot; "" for gh's active account
   };
   staleAfterMinutes: number;
   idleExpiryHours: number;
@@ -46,7 +49,7 @@ export const DEFAULT_CONFIG: Config = {
   cannedPrompts: ["Continue", "Check your work and fix issues", "Summarize what you changed"],
   notifications: { macos: true, sound: "Glass", push: null, quietHours: "22:00-07:00", minTurnSeconds: 30, mayNeedYou: false },
   attention: { mayNeedYouSeconds: 10 },
-  usage: { activeSeconds: 15, refreshMinutes: 10 },
+  usage: { activeSeconds: 15, refreshMinutes: 10, claude: true, copilot: true, copilotAccount: "" },
   staleAfterMinutes: 10,
   idleExpiryHours: 8,
   presentationMode: false,

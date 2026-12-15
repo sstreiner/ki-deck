@@ -17,6 +17,10 @@ export interface RunResult {
 export interface RunOptions {
   /** Added to the environment of the command. */
   env?: Record<string, string>;
+  /** The folder it runs in (default: the plugin's). */
+  cwd?: string;
+  /** Ended after this long (default 10 s). */
+  timeoutMs?: number;
 }
 
 export type Runner = (cmd: string, args: string[], options?: RunOptions) => Promise<RunResult>;
@@ -26,11 +30,13 @@ export const runCommand: Runner = (cmd, args, options = {}) =>
     const env = { ...process.env, ...options.env };
     delete env.ELECTRON_RUN_AS_NODE; // Kiro.exe must start as the app, not as Node
     // windowsHide: no console window flashes up for PowerShell or taskkill.
-    execFile(cmd, args, { timeout: 10_000, env, windowsHide: true }, (err, stdout, stderr) =>
+    const timeout = options.timeoutMs ?? 10_000;
+    const settings = { timeout, env, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(options.cwd ? { cwd: options.cwd } : {}) };
+    execFile(cmd, args, settings, (err, stdout, stderr) =>
       resolve({
         ok: !err,
         stdout: String(stdout),
-        stderr: err && !stderr ? err.message : String(stderr),
+        stderr: err && !stderr ? (err.killed ? `no answer within ${Math.round(timeout / 1000)} s` : err.message) : String(stderr),
         ...(err && typeof err.code === "number" ? { code: err.code } : {}),
       }),
     );

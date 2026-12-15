@@ -16,7 +16,7 @@
     "mayNeedYou": false
   },
   "attention": { "mayNeedYouSeconds": 10 },
-  "usage": { "activeSeconds": 15, "refreshMinutes": 10 },
+  "usage": { "activeSeconds": 15, "refreshMinutes": 10, "claude": true, "copilot": true, "copilotAccount": "" },
   "staleAfterMinutes": 10,
   "idleExpiryHours": 8,
   "presentationMode": false,

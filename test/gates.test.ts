@@ -109,6 +109,20 @@ describe("gate switches", () => {
     expect(ledger().find((e) => e.by === "gate-off")).toMatchObject({ decision: "ask", session: "g2" });
   });
 
+  it("leave a call allowed on the deck out of Needs you?, however long it runs", async () => {
+    await bridge.setGate("shell", true);
+    const c = call("g3", "execute_bash", { command: `make check #${n++}` });
+    await pre(c);
+    const waiting = hook(["gate", "shell"], { hook_event_name: "PreToolUse", ...c });
+    bridge.decide((await waitFor(() => bridge.targetApproval())).id, "allow", { by: "test" });
+    expect((await waiting).code).toBe(0);
+    const s = bridge.registry.get("g3")!;
+    expect(s.pending).toMatchObject([{ name: "execute_bash", gated: true, allowed: true }]);
+    s.pending[0]!.since -= 120_000; // two minutes into the build
+    expect(bridge.attention(s)).toBeUndefined();
+    await post(c);
+  });
+
   it("follow `ki-deck gate` through the file", async () => {
     writeFileSync(paths.gated, "write\n");
     await waitFor(() => bridge.isGated("write"));

@@ -9,14 +9,15 @@
 // - Equally vivid: every key color sits at 98 % of the most chroma sRGB allows at its L and H,
 //   so none looks paler than the others on the LCD.
 // - Equally bright where the text is the same: the white-text keys (red, blue, magenta) share
-//   L 0.57; the dark-text keys (green 0.744, amber 0.84) are light enough for near-black text.
+//   L 0.57; the dark-text keys (green 0.716, amber 0.84) are light enough that near-black text
+//   reads clearly better on them than white.
 // - Small text keeps 4.5:1 WCAG on its key, over the whole gradient and with its opacity.
 export const COLORS = {
   red: "#de0e27", //       oklch(0.571 0.227 25)   Needs you, Deny
   magenta: "#c60daf", //   oklch(0.569 0.248 335)  Ungated: a warning, next to red, apart from Kiro's violet
   blue: "#1e69fc", //      oklch(0.570 0.231 262)  Working, Gate on, Decide in
   amber: "#febf27", //     oklch(0.840 0.164 83)   Needs you?, over budget
-  green: "#15ce56", //     oklch(0.744 0.211 148)  Done, Allow, Autopilot, credits ring
+  green: "#14c35c", //     oklch(0.716 0.194 150)  Done, Allow, Autopilot, credits ring (a touch deeper, toward emerald, after a look on the Mini)
   teal: "#0a8379", //      oklch(0.550 0.095 185)  deck sessions, Set up
   // Deeper and softer steps of the same hues, for the keys that need them.
   redDeep: "#b0091d", //   oklch(0.480 0.190 25)   Deny with a reason
@@ -71,11 +72,12 @@ export function luminance(hex: string): number {
  * The two ends of a key's gradient, top and bottom; the report's bars use it too. A color with
  * white text runs from the color itself (lightening it would mix in white, which made keys look
  * pale on the LCD, and cost the small text at the top its contrast) down to a deep shade. A light
- * color (green, amber: dark text) gets a little lighter at the top and barely darker at the
- * bottom, because darkening a light color takes its dark text's contrast away.
+ * color (green, amber: dark text) gets only a hint lighter at the top (more white looked pale on
+ * the Mini) and barely darker at the bottom, because darkening a light color takes its dark
+ * text's contrast away.
  */
 export function gradientStops(color: string): [string, string] {
-  return luminance(color) > 0.35 ? [shade(color, 0.1), shade(color, -0.06)] : [color, shade(color, -0.28)];
+  return luminance(color) > 0.35 ? [shade(color, 0.03), shade(color, -0.06)] : [color, shade(color, -0.28)];
 }
 
 /** WCAG contrast ratio of two colors (1 .. 21). */

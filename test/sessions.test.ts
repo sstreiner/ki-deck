@@ -101,11 +101,38 @@ describe("SessionRegistry", () => {
     expect(attentionOf(r.get("s1")!, 11_000, 10_000)).toEqual({ kind: "may-need-you", since: 1_000 });
   });
 
+  it("drops Needs you? for a call the user looked at, and the Inbox moves on to the next session", () => {
+    const r = registry();
+    const build = { tool_name: "execute_bash", tool_input: { command: "make check" } };
+    r.ingest({ ...ev("UserPromptSubmit"), session_id: "a" }, meta, 0);
+    r.ingest({ ...ev("PreToolUse", build), session_id: "a" }, meta, 1_000);
+    r.ingest({ ...ev("Stop"), session_id: "b" }, meta, 5_000);
+    // The long build comes first and stays first while it runs: a press must move past it.
+    expect(r.inbox(20_000).map((i) => `${i.session.id}:${i.attention.kind}`)).toEqual(["a:may-need-you", "b:done"]);
+    expect(r.acknowledge("a", 20_000)).toBe(true);
+    expect(r.inbox(20_000).map((i) => i.session.id)).toEqual(["b"]);
+    expect(r.get("a")).toMatchObject({ state: "working", pending: [{ name: "execute_bash", seen: true }] });
+    expect(r.acknowledge("a", 30_000)).toBe(false); // nothing left to see
+
+    // A call younger than the hint is not marked: it may still turn out to wait for a prompt.
+    r.ingest({ ...ev("PreToolUse", { tool_name: "fs_write", tool_input: { path: "a.ts" } }), session_id: "a" }, meta, 25_000);
+    expect(r.acknowledge("a", 30_000)).toBe(false);
+    expect(r.inbox(40_000).map((i) => `${i.session.id}:${i.attention.kind}`)).toEqual(["a:may-need-you", "b:done"]);
+  });
+
+  it("never shows Needs you? for a call the deck allowed", () => {
+    const r = registry();
+    const call = { tool_name: "execute_bash", tool_input: { command: "npm test" } };
+    r.ingest(ev("PreToolUse", call), meta, 0);
+    r.toolAllowed("s1", call.tool_name, call.tool_input);
+    expect(attentionOf(r.get("s1")!, 120_000, 10_000)).toBeUndefined();
+  });
+
   it("puts finished turns in the inbox until acknowledged or a new prompt arrives", () => {
     const r = registry();
     r.ingest(ev("Stop"), meta, 100);
     expect(r.inbox(200).map((i) => i.attention.kind)).toEqual(["done"]);
-    expect(r.acknowledge("s1")).toBe(true);
+    expect(r.acknowledge("s1", 200)).toBe(true);
     expect(r.inbox(200)).toHaveLength(0);
     r.ingest(ev("UserPromptSubmit"), meta, 300);
     r.ingest(ev("Stop"), meta, 400);
@@ -174,7 +201,7 @@ describe("SessionRegistry", () => {
     const memory = { tool_name: "memory", tool_input: { command: "add" } };
     r.ingest(ev("UserPromptSubmit"), meta, 0);
     r.ingest(ev("Stop"), meta, 60_000);
-    r.acknowledge("s1");
+    r.acknowledge("s1", 60_000);
     r.ingest(ev("PreToolUse", memory), meta, 120_000);
     r.ingest(ev("PostToolUse", memory), meta, 120_150);
     expect(r.get("s1")).toMatchObject({ state: "done", acknowledged: true, pending: [], counts: { tools: 1, turns: 1 } });
@@ -251,7 +278,7 @@ describe("SessionRegistry", () => {
     expect(r.inbox(400).map((i) => `${i.session.id}:${i.attention.kind}`)).toEqual(["s1:ungated", "done:done"]);
     r.ingest(ev("UserPromptSubmit"), meta, 500); // a new prompt does not clear it
     expect(attentionOf(s, 600, 10_000)?.kind).toBe("ungated");
-    expect(r.acknowledge("s1")).toBe(true);
+    expect(r.acknowledge("s1", 600)).toBe(true);
     expect(attentionOf(s, 600, 10_000)).toBeUndefined();
   });
 });

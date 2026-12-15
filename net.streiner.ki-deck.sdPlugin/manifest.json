@@ -159,7 +159,7 @@
     {
       "UUID": "net.streiner.ki-deck.usage",
       "Name": "Usage",
-      "Tooltip": "Shows Kiro credits used this billing cycle, or today's activity. Credits: press to refresh, hold for the activity report. Today: press for the report. As a dial: credits on the touch strip.",
+      "Tooltip": "Shows how much of a plan is used (Kiro credits, Claude Code's limits, Copilot's AI credits: the one closest to its limit), or today's activity. Press to refresh, hold for the activity report. Today: press for the report. As a dial: on the touch strip.",
       "Icon": "imgs/actions/usage/icon",
       "Controllers": [
         "Keypad",
@@ -176,8 +176,8 @@
       "Encoder": {
         "layout": "layouts/canvas.json",
         "TriggerDescription": {
-          "Push": "Refresh credits",
-          "Touch": "Refresh credits; hold for the report"
+          "Push": "Refresh usage",
+          "Touch": "Refresh usage; hold for the report"
         }
       }
     },

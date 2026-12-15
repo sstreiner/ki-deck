@@ -156,7 +156,11 @@ export class Gates {
     if (!s) return askReply(`Stream Deck could not identify the session. Decide in ${appName(request.meta.agent)}.`);
     const toolName = typeof request.event.tool_name === "string" ? request.event.tool_name : "tool";
     registry.markGated(s.id, toolName, request.event.tool_input);
-    if (this.lockdownCached) return { status: 403, body: LOCKDOWN_REASON };
+    if (this.lockdownCached) {
+      // A denied call never runs, so no PostToolUse ends it.
+      registry.toolDenied(s.id, toolName, request.event.tool_input);
+      return { status: 403, body: LOCKDOWN_REASON };
+    }
     // `memory` list or get: the memory gate hook runs for every memory call, but reads pass to
     // Kiro's own rules, as they did before that hook existed.
     if (readsOnly(toolName, request.event.tool_input)) return { status: 200 };
@@ -183,7 +187,11 @@ export class Gates {
       },
     );
     const outcome = await decision;
-    if (outcome.kind === "allow") return { status: 200 };
+    if (outcome.kind === "allow") {
+      // Allowed on the deck, the agent runs it without a prompt: a long run is not "Needs you?".
+      registry.toolAllowed(s.id, toolName, request.event.tool_input);
+      return { status: 200 };
+    }
     if (outcome.kind === "deny") {
       registry.toolDenied(s.id, toolName, request.event.tool_input);
       this.deps.changed();
