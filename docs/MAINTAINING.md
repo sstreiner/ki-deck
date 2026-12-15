@@ -487,7 +487,7 @@ Newest first. One entry per update: what was installed, what broke or changed, w
 
 **Found:**
 - The installer next to a developer's link said only "update it with scripts\install.cmd". Its message now also says to run `ki-deck uninstall` first (it removes the link, not the checkout) to switch to the installer.
-- A Claude Code session that was open while ki-deck installed reports nothing until `/reload-plugins`, as `doctor` says. Neither the installer's last page nor the setup notification mentions it.
+- A Claude Code session that was open while ki-deck installed reports nothing until `/reload-plugins`, as `doctor` says. The last page of both installers now says so (and to start new Copilot chats); the setup notification still does not.
 - A press on a Claude Code or Copilot chat in VS Code said "could not focus": there was no focus plan for VS Code chats on Windows. A failed focus also left the finished turn unseen, so the Inbox stayed red and its next press went to the same chat again. Now a press marks the turn seen either way, and `Code.exe <window folder>` plus Claude Code's link raise the chat (`planEditorByPath`).
 - Session keys and dials show the agent badge even with one agent (the user found the switch inconsistent).
 - Copilot's limits need gh. Decided: read them through the companion in VS Code with VS Code's sign-in API (`vscode.authentication.getSession("github", …)`, the user agrees once), so the token stays in VS Code and Copilot users need no gh. Not built yet.

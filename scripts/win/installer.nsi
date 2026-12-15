@@ -64,7 +64,7 @@ Var WasRunning
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Almost there"
-!define MUI_FINISHPAGE_TEXT "Stream Deck is starting the plugin. A notification says when it has set up the Kiro side.$\r$\n$\r$\n1. Open a new chat in Kiro, and reload Kiro windows that were already open (Ctrl+Shift+P, Developer: Reload Window).$\r$\n$\r$\n2. When Stream Deck asks whether to install the Kiro profile for a device, confirm. No question? Run ki-deck profiles in a new terminal.$\r$\n$\r$\n3. Check everything with ki-deck doctor.$\r$\n$\r$\nStream Deck not installed yet? Install it from elgato.com/downloads and start it: the plugin sets up the Kiro side then."
+!define MUI_FINISHPAGE_TEXT "Stream Deck is starting the plugin. A notification says when it has set up the Kiro side.$\r$\n$\r$\n1. Open a new chat in Kiro, and reload Kiro windows that were already open (Ctrl+Shift+P, Developer: Reload Window).$\r$\n$\r$\n2. Claude Code and Copilot: start a new session or chat. In a Claude Code session that was already open, run /reload-plugins.$\r$\n$\r$\n3. When Stream Deck asks whether to install the Kiro profile for a device, confirm. No question? Run ki-deck profiles in a new terminal.$\r$\n$\r$\n4. Check everything with ki-deck doctor.$\r$\n$\r$\nStream Deck not installed yet? Install it from elgato.com/downloads and start it: the plugin sets up the Kiro side then."
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes Kiro's global hooks, the companion extension, the ki-deck command and the Kiro plugin in Stream Deck (Stream Deck quits for a moment). Your settings, the activity log and backups stay in %USERPROFILE%\.ki-deck. Kiro profiles stay in Stream Deck until you delete them."
