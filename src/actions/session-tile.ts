@@ -161,11 +161,11 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
     return automatic.findIndex(([otherId]) => otherId === id);
   }
 
-  /** `marks`: more than one agent was seen, so the key shows whose session it is. */
-  private model(session: Session, now: number, marks: boolean): TileModel {
+  /** Every session key shows whose session it is (the agent badge and glyph), even with one agent. */
+  private model(session: Session, now: number): TileModel {
     const deck = session.surface === "deck" ? this.bridge.deck.get(session.id) : undefined;
     const info = deck && { model: deck.model && shortModelName(deck.model.name), credits: deck.lastTurnCredits, context: deck.contextPercent };
-    return tileModel(session, this.bridge.attention(session), now, this.bridge.settings.presentationMode, info, marks);
+    return tileModel(session, this.bridge.attention(session), now, this.bridge.settings.presentationMode, info, true);
   }
 
   /**
@@ -191,7 +191,6 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
   private async draw(): Promise<void> {
     const now = Date.now();
     const count = this.bridge.registry.all().length;
-    const marks = this.bridge.agentsSeen().length > 1;
     const motion = this.bridge.settings.animations;
     let animating = false;
     for (const a of this.actions) {
@@ -200,7 +199,7 @@ export class SessionTile extends SingletonAction<SessionTileSettings> {
       if (key.dial) key.index = Math.min(key.index, Math.max(0, count - 1));
       const session = this.bridge.sessionAt(this.slotOf(a.id, key));
       key.sessionId = session?.id;
-      const model = session && this.model(session, now, marks);
+      const model = session && this.model(session, now);
       if (motion && animates(model)) animating = true;
       if (a.isDial()) {
         const image = svgDataUrl(renderSessionDial(model, key.index, count, now, motion));

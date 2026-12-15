@@ -84,6 +84,8 @@ export interface Executables {
   kiroCli?: string;
   /** The Kiro IDE app itself, where it is started by path (Windows: Kiro.exe; Linux: kiro). */
   kiroApp?: string;
+  /** VS Code, started by path the same way for its Claude Code and Copilot chats (Windows: Code.exe; Linux: code). */
+  vscodeApp?: string;
   tmux?: string;
   terminalNotifier?: string;
   notifySend?: string;
@@ -94,7 +96,8 @@ export function findExecutables(platform: NodeJS.Platform = process.platform): E
   if (platform === "win32") {
     return {
       kiroCli: findExecutable("kiro-cli", [], platform),
-      kiroApp: findKiroExe(),
+      kiroApp: findWindowsApp("Kiro", "Kiro.exe", "kiro"),
+      vscodeApp: findWindowsApp("Microsoft VS Code", "Code.exe", "code"),
     };
   }
   if (platform === "darwin") {
@@ -107,20 +110,24 @@ export function findExecutables(platform: NodeJS.Platform = process.platform): E
   return {
     kiroCli: findExecutable("kiro-cli", [], platform),
     kiroApp: findExecutable("kiro", [], platform),
+    vscodeApp: findExecutable("code", [], platform),
     tmux: findExecutable("tmux", [], platform),
     notifySend: findExecutable("notify-send", [], platform),
     zenity: findExecutable("zenity", [], platform),
   };
 }
 
-/** Kiro.exe: installed per user (the default) or for all users, or next to the `kiro` command. */
-function findKiroExe(): string | undefined {
+/**
+ * An editor's app on Windows (Kiro.exe, Code.exe): installed per user (the default) or for all
+ * users, or next to its command (`<app folder>\bin\<command>.cmd`).
+ */
+function findWindowsApp(folder: string, exe: string, command: string): string | undefined {
   const local = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
   const viaCommand = (process.env.PATH ?? "")
     .split(delimiter)
-    .filter((d) => isExecutable(join(d, "kiro.cmd"), "win32"))
-    .map((d) => join(dirname(d), "Kiro.exe"));
-  const candidates = [join(local, "Programs", "Kiro", "Kiro.exe"), join(process.env.ProgramFiles || "C:\\Program Files", "Kiro", "Kiro.exe"), ...viaCommand];
+    .filter((d) => isExecutable(join(d, `${command}.cmd`), "win32"))
+    .map((d) => join(dirname(d), exe));
+  const candidates = [join(local, "Programs", folder, exe), join(process.env.ProgramFiles || "C:\\Program Files", folder, exe), ...viaCommand];
   return candidates.find((p) => isExecutable(p, "win32"));
 }
 

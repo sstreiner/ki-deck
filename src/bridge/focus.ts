@@ -81,7 +81,7 @@ export function ideRootFor(cwd: string, ideRoots: string[]): string | undefined 
  * only raises the window.
  */
 export function planFocus(s: Session, ideRoots: string[], bins: Executables, transcript?: string, os: DesktopOS = "darwin", link = true): FocusPlan {
-  if (os === "win32" || os === "linux") return planByPath(s, ideRoots, bins, transcript, os);
+  if (os === "win32" || os === "linux") return planByPath(s, ideRoots, bins, transcript, os, link);
   const plans: FocusPlan = [];
   const o = s.origin;
 
@@ -160,10 +160,9 @@ export function claudeSessionLink(scheme: string, sessionId: string): string {
  * that raises the window that has it open. Never without a folder: that may open a new window.
  * Terminals cannot be raised by session there; tmux panes are still selected on Linux.
  */
-function planByPath(s: Session, ideRoots: string[], bins: Executables, transcript: string | undefined, os: "win32" | "linux"): FocusPlan {
+function planByPath(s: Session, ideRoots: string[], bins: Executables, transcript: string | undefined, os: "win32" | "linux", link: boolean): FocusPlan {
+  if (s.surface === "ide" && s.agent !== "kiro") return planEditorByPath(s, bins, os, link);
   const plans: FocusPlan = [];
-  // VS Code sessions on Windows and Linux: not built yet (the Windows step); no plan beats Kiro's window.
-  if (s.surface === "ide" && s.agent !== "kiro") return plans;
   const kiro = bins.kiroApp;
   if (s.surface === "deck") {
     if (transcript) {
@@ -187,6 +186,25 @@ function planByPath(s: Session, ideRoots: string[], bins: Executables, transcrip
     const root = ideRootFor(s.cwd, ideRoots);
     if (root) plans.push([{ cmd: kiro, args: [root] }]);
   }
+  return plans;
+}
+
+/**
+ * Claude Code's panel and Copilot chats on Windows and Linux, as planVsCode on the Mac: the
+ * editor started by path with the window's folder (`origin.project`, never cwd) hands it to the
+ * running instance, which raises the window that has it open; then Claude Code's link opens the
+ * conversation. There are no bundle IDs to tell editors apart, so a chat outside Kiro is taken to
+ * be VS Code's. Without the app or a folder only the link is opened, which the OS hands to the
+ * editor's last active window; a Copilot chat then has no plan.
+ */
+function planEditorByPath(s: Session, bins: Executables, os: "win32" | "linux", withLink: boolean): FocusPlan {
+  const inKiro = s.origin.bundle === KIRO_BUNDLE;
+  const app = inKiro ? bins.kiroApp : bins.vscodeApp;
+  const link = withLink && s.agent === "claude" ? openFile(claudeSessionLink(inKiro ? "kiro" : "vscode", s.id), os) : undefined;
+  const folder = windowFolder(s.origin.project, homedir());
+  const plans: FocusPlan = [];
+  if (app && folder) plans.push([{ cmd: app, args: [folder] }, ...(link ? [{ ...link, delayMs: LINK_DELAY_MS }] : [])]);
+  if (link) plans.push([link]);
   return plans;
 }
 

@@ -571,7 +571,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
    * Brings the session's window forward and marks a finished turn as seen. In Kiro, the
    * companion of that window then shows the chat itself, or the integrated terminal kiro-cli
    * runs in. A deck session has no window: it becomes the target of the deck keys, and its
-   * transcript opens.
+   * transcript opens. The turn counts as seen even when no window could be raised (false): the
+   * press was the look, and the Inbox's next press must reach the next session, not the same one.
    */
   async focus(id: string): Promise<boolean> {
     const s = this.registry.get(id);
@@ -586,9 +587,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       s.agent === "claude" && s.surface === "ide" && s.origin.bundle === KIRO_BUNDLE && this.companions.supports(s.id, this.windowFolderOf(s), "claude-session");
     const raised = await this.raiseWindow(s, deck?.transcript, !claudeInKiro);
     const shown = await this.showInWindow(s, claudeInKiro);
-    if (!raised && !shown) return false;
     this.acknowledge(id);
-    return true;
+    return raised || shown;
   }
 
   /** Runs the focus plan (src/bridge/focus.ts): each way is tried until one fully succeeds. */

@@ -202,4 +202,17 @@ describe("holding a session key", () => {
     expect(bridge.registry.get("ide-hold")?.state).toBe("working");
     bridge.registry.dismiss("ide-hold");
   });
+
+  it("marks a finished turn seen on a press even when no window can be raised, so the Inbox moves on", async () => {
+    // A terminal ki-deck knows nothing about: no plan raises it on any OS.
+    const bare = { ...ide, surface: "cli", bundle: "" } as const;
+    const ev = (hook_event_name: string) => ({ hook_event_name, session_id: "cli-bare", cwd: "/tmp/app" });
+    bridge.registry.ingest(ev("UserPromptSubmit"), bare, clock);
+    bridge.registry.ingest(ev("Stop"), bare, clock + 1_000);
+    const waiting = () => bridge.inbox().some((i) => i.session.id === "cli-bare");
+    expect(waiting()).toBe(true);
+    expect(await bridge.focus("cli-bare")).toBe(false); // the key says "could not focus"
+    expect(waiting()).toBe(false);
+    bridge.registry.dismiss("cli-bare");
+  });
 });

@@ -111,8 +111,36 @@ describe("planFocus for VS Code sessions", () => {
     }
   });
 
-  it("has no plan yet on Windows and Linux (rather than Kiro's window)", () => {
-    expect(planFocus(vscode("claude"), [], { ...bins, kiroApp: "C:\\Kiro\\Kiro.exe" }, undefined, "win32")).toEqual([]);
+  describe("on Windows", () => {
+    const CODE = "C:\\Users\\Me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe";
+    const KIRO = "C:\\Users\\Me\\AppData\\Local\\Programs\\Kiro\\Kiro.exe";
+    const win = { kiroApp: KIRO, vscodeApp: CODE };
+    const chat = (agent: Session["agent"], bundle = "", project = "C:\\Users\\Me\\shop") => ({ ...vscode(agent, bundle, project), cwd: "C:\\Users\\Me\\shop\\src" });
+    const linkTo = (url: string) => ({ cmd: expect.stringMatching(/powershell\.exe$/), args: expect.any(Array), env: { KD_FILE: url } });
+    const CLAUDE_LINK = "vscode://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef";
+
+    it("hands the window's folder to Code.exe, then opens the Claude Code conversation by link; else the link alone", () => {
+      expect(planFocus(chat("claude"), [], win, undefined, "win32")).toEqual([
+        [{ cmd: CODE, args: ["C:\\Users\\Me\\shop"] }, { ...linkTo(CLAUDE_LINK), delayMs: LINK_DELAY_MS }],
+        [linkTo(CLAUDE_LINK)],
+      ]);
+      expect(planFocus(chat("claude"), [], { kiroApp: KIRO }, undefined, "win32")).toEqual([[linkTo(CLAUDE_LINK)]]); // no Code.exe found
+      expect(planFocus(chat("claude", "", ""), [], win, undefined, "win32")).toEqual([[linkTo(CLAUDE_LINK)]]); // a window without a folder
+    });
+
+    it("only raises the window for Copilot, never without a folder, and never in Kiro", () => {
+      expect(planFocus(chat("copilot"), [], win, undefined, "win32")).toEqual([[{ cmd: CODE, args: ["C:\\Users\\Me\\shop"] }]]);
+      expect(planFocus(chat("copilot", "", ""), [], win, undefined, "win32")).toEqual([]);
+      expect(planFocus(chat("copilot"), [], { kiroApp: KIRO }, undefined, "win32")).toEqual([]);
+    });
+
+    it("raises Kiro's window for Claude Code's panel in Kiro, with Kiro's link unless its companion opens the conversation", () => {
+      expect(planFocus(chat("claude", "dev.kiro.desktop"), [], win, undefined, "win32", false)).toEqual([[{ cmd: KIRO, args: ["C:\\Users\\Me\\shop"] }]]);
+      expect(planFocus(chat("claude", "dev.kiro.desktop"), [], win, undefined, "win32")[0]![1]).toMatchObject({
+        env: { KD_FILE: "kiro://anthropic.claude-code/open?session=fdd0b04a-9eee-4f9f-b500-302f433175ef" },
+        delayMs: LINK_DELAY_MS,
+      });
+    });
   });
 });
 

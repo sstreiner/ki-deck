@@ -150,7 +150,7 @@ On Stream Deck +, the **session dial** shows one session on the touch strip: rot
 
 ### Several agents
 
-Once ki-deck has seen more than one agent (Kiro, Claude Code, Copilot), the IDE / CLI / DECK badge becomes the **agent badge**: the agent's glyph and an icon for where it runs (an app window, a terminal prompt, the deck's own grid) on the agent's color: violet with a ghost for Kiro, orange with a burst of rays for Claude Code, cyan with a cat's head and whiskers for Copilot. The same glyph sits large in the key's bottom-right corner, darker than the key under white text and lighter under dark text, so the text over it stays easy to read. The key's own color keeps meaning state, so a Copilot chat that needs you is red like a Kiro one. With one agent, the keys keep their IDE / CLI / DECK badge.
+Every Session key shows the **agent badge**: the agent's glyph and an icon for where it runs (an app window, a terminal prompt, the deck's own grid) on the agent's color: violet with a ghost for Kiro, orange with a burst of rays for Claude Code, cyan with a cat's head and whiskers for Copilot. The same glyph sits large in the key's bottom-right corner, darker than the key under white text and lighter under dark text, so the text over it stays easy to read. The key's own color keeps meaning state, so a Copilot chat that needs you is red like a Kiro one.
 
 The glyphs are ki-deck's own drawings. To use other ones, point `agentIcons` in `config.json` (section 9) at one-color SVG files of your own.
 
@@ -210,7 +210,7 @@ ki-deck deck start "Add a health check endpoint with a test"
 ki-deck deck start --model claude-sonnet-5.5 --effort high --autopilot "Fix the flaky test"
 ```
 
-Its Session key appears with a DECK badge. Press it to read the transcript (the replies live there) and select it for every control below. For an IDE chat, press its ordinary Session key first; Model, Effort and Autonomy then target it, while Stop and Prompt still target only deck sessions.
+Its Session key appears with the deck's grid in its agent badge. Press it to read the transcript (the replies live there) and select it for every control below. For an IDE chat, press its ordinary Session key first; Model, Effort and Autonomy then target it, while Stop and Prompt still target only deck sessions.
 
 | | | | | |
 |---|---|---|---|---|

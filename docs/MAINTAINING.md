@@ -346,7 +346,7 @@ Each part: what ki-deck relies on, where the code is, how it fails, how to confi
 
 **Code:** `resolveOrigin`, `isShell`, `isKiroApp`, `isKiroCliAgent` in `hooks/kd-hook/origin.go`; the process lookups `procs_darwin.go` (sysctl, no `ps`), `procs_linux.go` (`/proc`), `procs_windows.go` (one Toolhelp snapshot); the `X-KD-*` headers read in `src/bridge/server.ts`; `harnessAlive` in `src/bridge/sessions.ts`; `planFocus` in `src/bridge/focus.ts`; `isKiroWindow` in `bin/ki-deck.mjs` (doctor's per-window check).
 
-**Fails as:** IDE chats shown with the CLI badge or the reverse; a Session key press activates the app but not the right tab or terminal; sessions removed while still open ("process-exited" in the plugin log) or never removed.
+**Fails as:** IDE chats shown with the terminal icon in their badge or the reverse; a Session key press activates the app but not the right tab or terminal; sessions removed while still open ("process-exited" in the plugin log) or never removed.
 
 **Confirm:** with the tracing wrapper from 6.1, add `ps -o pid=,ppid=,tty=,comm= -p $PPID` (and its parents) and `env` to what it records. Compare with `CONTEXT.md` section 9 ("kiro-cli 3.0.0", "IDE harness").
 
@@ -359,7 +359,8 @@ Each part: what ki-deck relies on, where the code is, how it fails, how to confi
 | Bundle ID `dev.kiro.desktop` | Focus (`open -b`), surface detection, the ID of Kiro's sessions on every OS | `KIRO_BUNDLE` in `src/bridge/focus.ts`, `kiroBundle` in `hooks/kd-hook/origin.go` |
 | `ApplicationsToMonitor`: `dev.kiro.desktop` (macOS), `Kiro.exe` (Windows) | Stream Deck reports Kiro quitting | `manifest.json`, `applicationTerminated` in `src/bridge/index.ts` |
 | `/Applications/Kiro.app` or `~/Applications/Kiro.app`, its `Contents/Resources/app/bin/code` | Versions, installing the companion when the `kiro` command is missing, `ki-deck config` and uninstall | `scripts/install/macos.mjs`, `KIRO_APPS` and `kiroCommand` in `bin/ki-deck.mjs` |
-| `%LOCALAPPDATA%\Programs\Kiro\Kiro.exe` or `%ProgramFiles%\Kiro\Kiro.exe`, `bin\kiro.cmd`, `resources\app\out\cli.js` | The same on Windows; `Kiro.exe <folder>` for focus | `scripts/install/windows.mjs`, `findKiroExe` in `src/bridge/system.ts`, `kiroCli` in `bin/ki-deck.mjs` |
+| `%LOCALAPPDATA%\Programs\Kiro\Kiro.exe` or `%ProgramFiles%\Kiro\Kiro.exe`, `bin\kiro.cmd`, `resources\app\out\cli.js` | The same on Windows; `Kiro.exe <folder>` for focus | `scripts/install/windows.mjs`, `findWindowsApp` in `src/bridge/system.ts`, `kiroCli` in `bin/ki-deck.mjs` |
+| `%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe` or `%ProgramFiles%\Microsoft VS Code\Code.exe`, else next to `bin\code.cmd` | Focus of Claude Code and Copilot chats in VS Code on Windows: `Code.exe <window folder>` | `findWindowsApp` in `src/bridge/system.ts`, `planEditorByPath` in `src/bridge/focus.ts` |
 | `Contents/MacOS/Kiro` with `ELECTRON_RUN_AS_NODE=1` | The launcher's last Node | `bin/ki-deck` |
 | `kiro --install-extension <vsix> --force`, `~/.kiro/extensions/` | Companion install, `doctor`, uninstall | `scripts/install/core.mjs`, `bin/ki-deck.mjs` |
 | `~/.kiro/hooks/` | The hook file | `scripts/install/core.mjs` |
@@ -479,6 +480,19 @@ The companion has its own version (`extension/package.json` and `VERSION` in `ex
 ## 12. Update log
 
 Newest first. One entry per update: what was installed, what broke or changed, what ki-deck changed, what was not checked.
+
+### 2026-12-15: 0.15.0 tried on Windows (fixes for 0.15.1)
+
+**Installed:** Windows Server 2022, Stream Deck 8.0.0 with Node 24.22.1, Kiro IDE 1.7.2 with companion 0.10.0, VS Code with Claude Code's extension 2.1.347 and Copilot Chat; no Node.js, npm, Go or gh of its own.
+
+**Found:**
+- The installer next to a developer's link said only "update it with scripts\install.cmd". Its message now also says to run `ki-deck uninstall` first (it removes the link, not the checkout) to switch to the installer.
+- A Claude Code session that was open while ki-deck installed reports nothing until `/reload-plugins`, as `doctor` says. Neither the installer's last page nor the setup notification mentions it.
+- A press on a Claude Code or Copilot chat in VS Code said "could not focus": there was no focus plan for VS Code chats on Windows. A failed focus also left the finished turn unseen, so the Inbox stayed red and its next press went to the same chat again. Now a press marks the turn seen either way, and `Code.exe <window folder>` plus Claude Code's link raise the chat (`planEditorByPath`).
+- Session keys and dials show the agent badge even with one agent (the user found the switch inconsistent).
+- Copilot's limits need gh. Decided: read them through the companion in VS Code with VS Code's sign-in API (`vscode.authentication.getSession("github", …)`, the user agrees once), so the token stays in VS Code and Copilot users need no gh. Not built yet.
+
+**Not checked:** none of these fixes ran here (no npm or Go for the tests or the build); whether `Code.exe <folder>` started by the plugin brings the window forward or only flashes it in the taskbar.
 
 ### 2026-12-15: plugin 0.15.0 beta (companion 0.10.0), with Claude Code 2.1.346, VS Code 1.150.0, gh 2.106.1
 
