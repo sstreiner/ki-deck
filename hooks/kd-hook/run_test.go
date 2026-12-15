@@ -111,6 +111,53 @@ func TestUngatedCategoryPassesWithoutTheBridge(t *testing.T) {
 	}
 }
 
+// probeHook runs kd-hook as ki-deck's own usage check does: with KI_DECK_PROBE set.
+func probeHook(t *testing.T, base string, stub *bridgeStub, event string, args ...string) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	s := &sys{
+		args:   args,
+		getenv: env(map[string]string{"KI_DECK_HOME": base, "KI_DECK_PROBE": "1", "TERM_PROGRAM": "iTerm.app"}),
+		home:   t.TempDir(),
+		goos:   "darwin",
+		stdin:  strings.NewReader(event),
+		stdout: &stdout,
+		stderr: &stderr,
+		ppid:   4242,
+		procs:  table{4242: {ppid: 1, tty: "ttys003", exe: "/usr/local/bin/kiro-cli"}},
+		dial:   stub.dial,
+	}
+	return result{run(s), stdout.String(), stderr.String()}
+}
+
+func TestProbeSessionsStayOffTheDeckButNotOutOfItsRules(t *testing.T) {
+	base := home(t, "")
+	stub := &bridgeStub{status: 204}
+	if r := probeHook(t, base, stub, `{"hook_event_name":"SessionStart","session_id":"p1"}`, "observe"); r != (result{0, "", ""}) {
+		t.Fatalf("observe: %+v", r)
+	}
+	if r := probeHook(t, base, stub, `{"hook_event_name":"PreToolUse","session_id":"p1","tool_name":"read_file"}`, "pretool"); r.code != 0 {
+		t.Fatalf("pretool: %+v", r)
+	}
+	if stub.dials != 0 {
+		t.Errorf("a probe reported to the bridge (%d dials)", stub.dials)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(base, "run")); len(entries) != 0 {
+		t.Errorf("a probe left a seen marker: %v", entries)
+	}
+	// Lockdown and gates still decide: the marker cannot start a session that runs past them.
+	os.WriteFile(filepath.Join(base, "lockdown"), nil, 0o600)
+	if r := probeHook(t, base, stub, `{"hook_event_name":"PreToolUse","session_id":"p1","tool_name":"execute_bash"}`, "pretool"); r.code != 2 || !strings.Contains(r.stderr, lockdownReason) {
+		t.Errorf("lockdown: %+v", r)
+	}
+	os.Remove(filepath.Join(base, "lockdown"))
+	os.WriteFile(filepath.Join(base, "gated"), []byte("shell\n"), 0o600)
+	held := &bridgeStub{status: 403, body: "denied on the deck"}
+	if r := probeHook(t, base, held, `{"hook_event_name":"PreToolUse","session_id":"p1","tool_name":"execute_bash"}`, "pretool"); r.code != 2 || held.got == nil {
+		t.Errorf("gate: %+v, asked the bridge: %v", r, held.got != nil)
+	}
+}
+
 func TestLockdownDeniesWithoutTheBridge(t *testing.T) {
 	base := home(t, "")
 	os.WriteFile(filepath.Join(base, "lockdown"), nil, 0o600)

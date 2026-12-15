@@ -285,6 +285,19 @@ func TestAgentSurfaces(t *testing.T) {
 		table{10: {ppid: 9, exe: `C:\Program Files\PowerShell\7\pwsh.exe`}, 9: {ppid: 1, exe: `C:\Users\me\.vscode\extensions\x\claude.exe`}}); o.harness != 9 || o.surface != "ide" {
 		t.Errorf("Claude on Windows through PowerShell: %+v", o)
 	}
+	// Claude Code's panel in Kiro on Windows: Kiro.exe (the extension host) above it names the window's app.
+	panel := env(map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"})
+	inKiro := table{9: {ppid: 8, exe: `C:\Users\me\.kiro\extensions\x\claude.exe`}, 8: {ppid: 1, exe: `C:\Users\me\AppData\Local\Programs\Kiro\Kiro.exe`}}
+	if o := resolveAgentOrigin("windows", agentClaude, panel, 9, inKiro); o.surface != "ide" || o.bundle != kiroBundle {
+		t.Errorf("Claude Code in Kiro on Windows: %+v", o)
+	}
+	inCode := table{9: {ppid: 8, exe: `C:\Users\me\.vscode\extensions\x\claude.exe`}, 8: {ppid: 1, exe: `C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe`}}
+	if o := resolveAgentOrigin("windows", agentClaude, panel, 9, inCode); o.bundle != "" {
+		t.Errorf("Claude Code in VS Code on Windows: %+v", o)
+	}
+	if o := resolveAgentOrigin("windows", agentClaude, env(map[string]string{"TERM_PROGRAM": "kiro"}), 9, inKiro); o.surface != "cli" || o.bundle != "" {
+		t.Errorf("claude in Kiro's terminal stays a terminal session: %+v", o)
+	}
 }
 
 type panicReader struct{}

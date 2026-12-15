@@ -139,6 +139,16 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 			o.surface = "ide"
 		}
 	}
+	// No bundle IDs on Windows and Linux: Claude Code's panel in a Kiro window runs below the Kiro
+	// app (its extension host), so the bridge can ask that window's companion to show it.
+	if goos != "darwin" && agent == agentClaude && o.surface == "ide" {
+		for _, pid := range o.ancestors {
+			if p, ok := procs.lookup(pid); ok && isKiroApp(p.exe) {
+				o.bundle = kiroBundle
+				break
+			}
+		}
+	}
 	return o
 }
 

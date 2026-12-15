@@ -175,6 +175,9 @@ func run(s *sys) int {
 	if o.foreign {
 		return 0 // another agent ran this hook file: not ours to report
 	}
+	if mode == "observe" && isProbe(s) {
+		return 0 // ki-deck's own usage check: no session for the deck
+	}
 	headers := o.headers(s.getenv)
 	headers = append([][2]string{{"X-KD-Mode", mode}, {"X-KD-Category", category}, {"X-KD-Agent", agent}}, headers...)
 	endpoint := endpointFor(base, s.goos)
@@ -227,13 +230,24 @@ func pretool(s *sys, agent, base string) int {
 	}
 	headers := append([][2]string{{"X-KD-Mode", "pretool"}, {"X-KD-Category", sent}, {"X-KD-Agent", agent}}, o.headers(s.getenv)...)
 	endpoint := endpointFor(base, s.goos)
-	markSeen(base, agent, o)
 	if !held {
-		post(s, endpoint, headers, event, observeTimeout)
+		if !isProbe(s) {
+			markSeen(base, agent, o)
+			post(s, endpoint, headers, event, observeTimeout)
+		}
 		return answer(s.stdout, s.stderr, agent, decision{kind: "none"})
 	}
+	markSeen(base, agent, o)
 	status, body := post(s, endpoint, headers, event, gateTimeout)
 	return answer(s.stdout, s.stderr, agent, bridgeDecision(status, body, agent))
+}
+
+// isProbe: the session is ki-deck's own usage check (`claude -p /usage`, src/bridge/agent-usage.ts),
+// started with KI_DECK_PROBE set. Its events stay off the deck. Only reports are skipped, never
+// a decision: lockdown and gates apply to it as to any session, so the marker cannot be used to
+// start a session that runs past them.
+func isProbe(s *sys) bool {
+	return s.getenv("KI_DECK_PROBE") != ""
 }
 
 // origin resolves where the session runs, with the rules of this agent and of this OS.
