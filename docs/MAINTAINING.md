@@ -30,7 +30,8 @@ Written 2026-12-10 against plugin 0.14.0 and companion 0.9.0; it replaces `BREAK
 | Node | 24 for the plugin (Stream Deck's), 26.14 on the build Mac, CI 24 | | `node --version`; `ls ~/Library/Application\ Support/com.elgato.StreamDeck/NodeJS/` |
 | NSIS | makensis 3.13 | build machine | `makensis -VERSION` |
 | VS Code (not used yet) | 1.150.0 with `copilot-chat` 0.78.0 (bundled) | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
-| Claude Code (not used yet) | CLI 2.1.318, VS Code extension 2.1.341 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*` |
+| Claude Code | CLI 2.1.346, VS Code and Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
+| GitHub CLI (Copilot's quota) | gh 2.106.1 | macOS | `gh --version` |
 
 **First ten minutes of a repair.**
 
@@ -297,6 +298,8 @@ Each part: what ki-deck relies on, where the code is, how it fails, how to confi
 
 **Repair:** adjust `contextFromShow`, or switch to another command. Both features are optional: if the interface is gone, remove the call and leave the rest.
 
+**Claude Code's panel in Kiro** (companion 0.10.0, feature `claude-session`): the bridge raises the window by its folder, waits `LINK_DELAY_MS`, then sends `{kind: "claude-session", sessionId}`; the companion opens Claude Code's documented link `<vscode.env.uriScheme>://anthropic.claude-code/open?session=<id>` after `vscode.env.asExternalUri`, which addresses the link to its own window. A companion without the feature gets nothing, and the focus plan opens `kiro://…` through the OS instead (`planVsCode` in `focus.ts`). Kiro's `focus` command (`viewSession`) goes to Kiro's own chats only. kd-hook marks Claude Code in Kiro by `__CFBundleIdentifier` on macOS and by `Kiro.exe` among the ancestors on Windows (`resolveAgentOrigin`). **Code:** `showClaudeSession` in `extension.ts`, `Bridge.focus` and `showInWindow` in `src/bridge/index.ts`. **Fails as:** the Kiro window comes forward but shows another conversation, or a second window gets it; the companion log says `SHOW Claude Code session …`.
+
 ### 6.6 Deck sessions
 
 **Relies on** (ACP is public; these details are Kiro's)
@@ -326,6 +329,10 @@ Each part: what ki-deck relies on, where the code is, how it fails, how to confi
 **Confirm:** the companion trace shows the window's `_kiro/account/getUsage` and its answer; for kiro-cli, the same hand-driven `kiro-cli acp` as in 6.6. A sample of the last known answer is in `test/usage.test.ts`.
 
 **Repair:** adjust `parseUsage`. If the method is gone, the key should say "unavailable" and stop polling; do not fall back to parsing chat output or to private web endpoints.
+
+**Claude Code's limits** (observed, Claude Code 2.1.346): `claude -p /usage --output-format stream-json --verbose --no-session-persistence`, run in `~/.ki-deck` with `KI_DECK_PROBE=1`, prints an `assistant` line with `usage_report.rate_limits.limits`: rows of `kind` (`session`, `weekly_all`, `weekly_scoped` with a `scope`), `percent`, `resets_at` (ISO with microseconds), `is_active`. No turn, no cost. The binary: `claude` on the PATH, else `~/<editor>/extensions/anthropic.claude-code-<version>[-<platform>]/resources/native-binary/claude[.exe]` (`claudeInEditors`). **Code:** `parseClaudeUsage`, `ClaudeUsageClient`, `findClaude` in `src/bridge/agent-usage.ts`; the probe marker is `isProbe` in `hooks/kd-hook/main.go`. **Fails as:** the Limits key says "unavailable"; `limits.claude.error` in `ki-deck status` has Claude Code's words. If the report moves, adjust the parser; do not read Claude's OAuth token or call Anthropic's API with it (Anthropic does not allow third parties to handle Claude.ai credentials).
+
+**Copilot's AI credits** (private): `gh api --hostname github.com /copilot_internal/user`, the endpoint Copilot's own clients read their quota from: `copilot_plan`, `quota_reset_date`, `quota_snapshots.premium_interactions` (`entitlement`, `credits_used`, `quota_remaining`, `overage_count`, `unlimited`). Where `token_based_billing` is true the units are AI credits in hundredths of what GitHub's billing page shows (seen 2026-12-15: `entitlement` 22000 and `credits_used` 33 for the page's "0.3267 of 220"), and `quota_remaining` did not move over a night of use, so `credits_used` is read; otherwise premium requests, entitlement less quota remaining, and for Copilot Free `monthly_quotas` with `limited_user_quotas`; `access_type_sku: "no_access"` for an account without a seat. With `usage.copilotAccount`, `gh auth token --user <login>` first, its output passed to `gh api` as `GH_TOKEN` only. **Code:** `parseCopilotUser`, `CopilotUsageClient` in `src/bridge/agent-usage.ts`. **Fails as:** the Premium key says "unavailable"; `limits.copilot.error` names gh's answer. If the endpoint goes, set `usage.copilot` to default `false` and say so in the release notes; the replacement to try is Copilot SDK's `account.getQuota`, once the SDK speaks the Copilot CLI's protocol (SDK 1.0.34 speaks v3, CLI 1.0.126 v4).
 
 ### 6.8 Surface and process detection
 

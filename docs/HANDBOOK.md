@@ -130,14 +130,14 @@ A Session key shows one Kiro session: its workspace, where it runs (IDE, CLI, or
 | <img src="handbook/img/keys/session/session-deck.svg" width="110" alt="Deck session done"> | <img src="handbook/img/keys/session/session-deck-idle.svg" width="110" alt="Deck session idle"> | <img src="handbook/img/keys/session/session-stale.svg" width="110" alt="Stale"> | <img src="handbook/img/keys/session/session-idle.svg" width="110" alt="Idle"> | <img src="handbook/img/keys/session/session-empty.svg" width="110" alt="No session"> |
 | A deck session's turn: time and credits | An idle deck session shows its model | **Stale:** working, but quiet for 10 minutes | **Idle:** seen, nothing running | No session for this key |
 
-- **Press:** bring the session's window, terminal tab or tmux pane forward. In Kiro the window then shows that chat, or the integrated terminal kiro-cli runs in. The pressed IDE or deck session also becomes the target of Model, Effort and Autonomy (needs companion 0.5.0 for IDE controls). A deck session opens its transcript and is also the target of Stop and Prompt.
+- **Press:** bring the session's window, terminal tab or tmux pane forward. In Kiro the window then shows that chat, or the integrated terminal kiro-cli runs in. A Claude Code conversation in VS Code or in Kiro's Claude Code panel opens in its own window (in Kiro through the companion, 0.10.0 or later). The pressed IDE or deck session also becomes the target of Model, Effort and Autonomy (needs companion 0.5.0 for IDE controls). A deck session opens its transcript and is also the target of Stop and Prompt.
 - **Hold (half a second):** mark a finished turn as seen. Hold again to remove the key's session until it is active again (a deck session closes). A working session stays.
 - **CTX** in the top-left corner: how full the chat's context window is. The ring fills up as the conversation grows; when it is nearly full, Kiro will soon summarize (compact) the chat. Shown for Kiro IDE chats and deck sessions; kiro-cli does not report it.
 - While a session works, its spinner turns eight steps a second. While it needs you, a white frame at the key's edge breathes once a second; nothing else moves at the edge, so a moving edge always means "act now". `animations: false` in `config.json` holds both still.
 
 Keys are ordered: sessions that need you first, then working ones, then the rest, newest turn first.
 
-The **Inbox** counts sessions that wait on you, approvals first. Press it to jump to the first one; hold it to mark every finished turn as seen.
+The **Inbox** counts sessions that wait on you, approvals first. Press it to jump to the first one, which then counts as seen, so the next press takes you to the next one. A call waiting for Allow or Deny stays until you answer it. A long command that shows **Needs you?** stops showing it once you have looked (it keeps running), and one you allowed on the deck never shows it. Hold the Inbox to mark everything as seen.
 
 | | | | |
 |---|---|---|---|
@@ -150,7 +150,7 @@ On Stream Deck +, the **session dial** shows one session on the touch strip: rot
 
 ### Several agents
 
-Once ki-deck has seen more than one agent (Kiro, Claude Code, Copilot), the IDE / CLI / DECK badge becomes the **agent badge**: the agent's glyph and an icon for where it runs (an app window, a terminal prompt, the deck's own grid) on the agent's color: violet with a ghost for Kiro, orange with a burst of rays for Claude Code, cyan with a cat in pilot goggles for Copilot. The same glyph sits large in the key's bottom-right corner, darker than the key under white text and lighter under dark text, so the text over it stays easy to read. The key's own color keeps meaning state, so a Copilot chat that needs you is red like a Kiro one. With one agent, the keys keep their IDE / CLI / DECK badge.
+Once ki-deck has seen more than one agent (Kiro, Claude Code, Copilot), the IDE / CLI / DECK badge becomes the **agent badge**: the agent's glyph and an icon for where it runs (an app window, a terminal prompt, the deck's own grid) on the agent's color: violet with a ghost for Kiro, orange with a burst of rays for Claude Code, cyan with a cat's head and whiskers for Copilot. The same glyph sits large in the key's bottom-right corner, darker than the key under white text and lighter under dark text, so the text over it stays easy to read. The key's own color keeps meaning state, so a Copilot chat that needs you is red like a Kiro one. With one agent, the keys keep their IDE / CLI / DECK badge.
 
 The glyphs are ki-deck's own drawings. To use other ones, point `agentIcons` in `config.json` (section 9) at one-color SVG files of your own.
 
@@ -230,16 +230,18 @@ From the terminal, deck-owned sessions have the same controls: `ki-deck deck say
 
 ## 7. Credits and today
 
-| | | |
-|---|---|---|
-| <img src="handbook/img/keys/usage/credits.svg" width="110" alt="Credits"> | <img src="handbook/img/keys/usage/credits-high.svg" width="110" alt="Credits close to the limit"> | <img src="handbook/img/keys/usage/today.svg" width="110" alt="Today"> |
-| **Credits** used this billing cycle | Amber from 70 %, red from 90 % | **Today:** turns, tool calls, time worked, allowed and denied. Press for the report |
+| | | | | |
+|---|---|---|---|---|
+| <img src="handbook/img/keys/usage/credits.svg" width="110" alt="Credits"> | <img src="handbook/img/keys/usage/credits-high.svg" width="110" alt="Credits close to the limit"> | <img src="handbook/img/keys/usage/limits-claude.svg" width="110" alt="Claude Code limits"> | <img src="handbook/img/keys/usage/limits-copilot.svg" width="110" alt="Copilot AI credits"> | <img src="handbook/img/keys/usage/today.svg" width="110" alt="Today"> |
+| **Credits:** Kiro credits used this billing cycle | Amber from 70 %, red from 90 % | **Limits:** Claude Code's 5-hour and weekly limits; the ring shows the fuller one | **AI credits:** Copilot's AI credits this month | **Today:** turns, tool calls, time worked, allowed and denied. Press for the report |
 
-Credits refresh every 15 seconds while an agent works and every 10 minutes otherwise; press the key to refresh now. Reading them costs no credits.
+The Usage key shows the plan of every agent the deck has seen: Kiro's credits, Claude Code's limits, Copilot's AI credits. When you press a Session key (or the Inbox), it shows that session's agent: limits belong to your account with that agent, so every session of one agent shares them. Before you have pressed one, it shows the agent closest to its limit. Once you use more than one agent, the key carries the agent's badge where the plan name was, and a press shows the next agent. Only agents whose numbers could be read take part: with Copilot alone you only ever see Copilot's, and an agent that cannot be read (say, the GitHub CLI is missing) is skipped until it can. With one agent a press reads the numbers again. Each agent's own program reports the numbers: Kiro (a Kiro window, or kiro-cli), Claude Code (`claude`, or the copy inside its VS Code or Kiro extension), and for Copilot the GitHub CLI (`gh`, signed in with the account that has your Copilot seat). A key can stick to one agent with its `agent` setting (`kiro`, `claude`, `copilot`) in a profile of your own.
 
-**The activity report:** press the Today key (or hold the Credits key, or touch and hold the usage dial) and your browser on the Mac opens a page about the last 30 days: agent time per day, every workspace with its sessions, turns, time and tool calls, the kinds of tool calls, when you prompt, and how approvals went. It is built on the Mac from the deck's own log and sent nowhere; it shows no commands or file names. From a terminal: `ki-deck report` (`--days 7` for a week).
+Kiro's credits refresh every 15 seconds while Kiro works, Claude Code's and Copilot's at most once a minute; all of them every 10 minutes otherwise. Reading them costs nothing: no model is asked. Copilot's AI credits are shown as GitHub's billing page shows them ("0.33 / 220").
 
-<img src="handbook/img/strips/dial-usage.svg" width="220" alt="Usage dial"> <img src="handbook/img/strips/infobar.svg" width="250" alt="Neo infobar">
+**The activity report:** press the Today key (or hold the Credits key, or touch and hold the usage dial) and your browser opens a page about the last 30 days: every agent's plan limits, agent time per day, each agent and every workspace with its sessions, turns, time and tool calls, the kinds of tool calls, when you prompt, and how approvals went. It is built on your computer from the deck's own log and sent nowhere; it shows no commands or file names. From a terminal: `ki-deck report` (`--days 7` for a week).
+
+<img src="handbook/img/strips/dial-usage.svg" width="220" alt="Usage dial"> <img src="handbook/img/strips/dial-usage-claude.svg" width="220" alt="Usage dial with Claude Code's limits"> <img src="handbook/img/strips/infobar.svg" width="250" alt="Neo infobar">
 
 ## 8. What a press tells you
 
@@ -266,6 +268,8 @@ Settings live in `~/.ki-deck/config.json` (open it with `ki-deck config`); the p
 | `presentationMode` | `false` | Hide workspace names and commands on every key, for screen sharing |
 | `animations` | `true` | The Working spinner turns and Needs you breathes; `false` holds both still |
 | `agentIcons` | all `""` | A one-color SVG file per agent (`"claude": "~/icons/claude.svg"`) drawn instead of ki-deck's glyph; only its filled paths are used |
+| `usage.claude`, `usage.copilot` | `true` | Show Claude Code's and Copilot's plan limits on the Usage key once the deck has seen them; `false` turns one off |
+| `usage.copilotAccount` | `""` | Which gh login has your Copilot seat, when it is not gh's active one |
 | `idleExpiryHours` | `8` | Idle sessions leave the deck after this long |
 | `notifications.push` | `null` | Push notifications to your phone (below) |
 
@@ -298,6 +302,8 @@ A push says which workspace needs you and why ("Wants to run shell", "Finished a
 | A kiro-cli session does not appear | `kiro-cli settings chat.agentEngine v3`, then start a new chat |
 | Model, Effort or Autonomy is blank or dim after selecting an IDE chat | Blank means Kiro's local session metadata was unavailable. Dim means read-only: install/reload companion 0.5.0, then press that chat's Session key again. `ki-deck doctor` shows the companion version. CLI sessions have no setting controls |
 | Credits say "unavailable" | Open a Kiro window and sign in there (the companion asks it; reload windows after an update), or install kiro-cli and log in (`kiro-cli login`); press the key to retry |
+| Limits (Claude Code) say "unavailable" | Sign in to Claude Code (`claude`, then `/login`), on a Pro or Max plan: an API key has no plan limits. `ki-deck status` shows the reason under `limits` |
+| AI credits (Copilot) say "unavailable" | Install the GitHub CLI and run `gh auth login` with the account that has your Copilot seat, or name that login in `usage.copilotAccount`. `usage.copilot: false` hides Copilot's numbers |
 | The phone shows nothing new | Open the Stream Deck Mobile app before running `ki-deck profiles` |
 | No push arrives | `ki-deck push` shows the setting (or why it is invalid); `ki-deck push test` sends one now. An approval is pushed only after it has waited `approvalDelaySeconds` (default 5 minutes) unanswered. With `awayMinutes`, nothing is pushed while you are at the Mac |
 | The Inbox key says "Set up" | The plugin came as a package and the Kiro side is not installed yet: press it, and click "Set up" in the dialog on the Mac |
