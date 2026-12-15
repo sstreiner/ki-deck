@@ -29,7 +29,7 @@ Written 2026-12-10 against plugin 0.14.0 and companion 0.9.0; it replaces `BREAK
 | Go | toolchain go1.27.5 (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`), `golang.org/x/sys` v0.51.0 | build machine | `go version -m ~/.ki-deck/bin/kd-hook` |
 | Node | 24 for the plugin (Stream Deck's), 26.14 on the build Mac, CI 24 | | `node --version`; `ls ~/Library/Application\ Support/com.elgato.StreamDeck/NodeJS/` |
 | NSIS | makensis 3.13 | build machine | `makensis -VERSION` |
-| VS Code (not used yet) | 1.150.0 with `copilot-chat` 0.78.0 (bundled) | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
+| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.15.0 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
 | Claude Code | CLI 2.1.346, VS Code and Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
 | GitHub CLI (Copilot's quota) | gh 2.106.1 | macOS | `gh --version` |
 
@@ -479,6 +479,18 @@ The companion has its own version (`extension/package.json` and `VERSION` in `ex
 ## 12. Update log
 
 Newest first. One entry per update: what was installed, what broke or changed, what ki-deck changed, what was not checked.
+
+### 2026-12-15: plugin 0.15.0 beta (companion 0.10.0), with Claude Code 2.1.346, VS Code 1.150.0, gh 2.106.1
+
+**Released** as a GitHub pre-release (0.14.0 stays "Latest"); four users. Built from a clean worktree of the tag by `release.sh --build-only` (463 tests, validate, the `.pkg`, the `-setup.exe`, `HANDBOOK.pdf`), checksums checked, then published with `gh release create --prerelease` from those files. Published twice the same night: the first tag's commits (since 0.14.0) carried an AI `Co-Authored-By` trailer, which the user did not want, so the release and tag were deleted, the commits rewritten without it (same trees and dates; main force-pushed) and 0.15.0 tagged and published again, with the fix below in it.
+
+**Changed in ki-deck:** Claude Code and Copilot hooks and sessions, agent badges, plan limits per agent on the Usage key and the report (sections 6.7), Claude Code in Kiro through companion 0.10.0 (6.5), the Inbox's "Needs you?" fix, the OKLCH palette.
+
+**Checked live on macOS:** the Usage key's cycling and Copilot's cat on the Mini; Kiro's, Claude Code's and Copilot's limits read by the bridge (`limits` in `/v1/health`); Copilot's units against GitHub's billing page.
+
+**Not checked:** Windows (any of it), several VS Code windows, Claude Code in Kiro with companion 0.10.0, the Inbox fix on the deck.
+
+**Found while releasing:** `release.sh v<version>` exports the owner's GH_TOKEN before the tests run, and a test that compared the probe's whole environment failed on it, printing part of the token (the probe copied the plugin's environment into its options). Fixed in the republished 0.15.0: the probe adds only the PATH and gh's switches, and the test checks just those names. Rotate a token a failed run has printed.
 
 ### 2026-12-10: plugin 0.14.0 (companion 0.9.0) on Kiro IDE 1.7.2, kiro-cli 3.10.0, Stream Deck 8.0.0
 

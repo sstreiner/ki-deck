@@ -15,11 +15,11 @@ Track and steer every Kiro session on your Mac or Windows PC from an Elgato Stre
   The PDF comes with each <a href="https://github.com/sstreiner/ki-deck/releases/latest">release</a>.
 </p>
 
-The name: *ki* for Kiro, and for *künstliche Intelligenz* (German for AI); *deck* for the Stream Deck. By sstreiner.
+The name: *ki* for Kiro, and for *künstliche Intelligenz* (German for AI); *deck* for the Stream Deck. By sstreiner. Developed with AI assistance.
 
 ki-deck is an independent project, not affiliated with or endorsed by Amazon or Elgato. Kiro is a trademark of Amazon.com, Inc. or its affiliates; Stream Deck and Elgato are trademarks of Corsair Memory, Inc.
 
-**A word about the *ki*.** It stands for Kiro, and also for the AI that wrote most of this. A human brought the idea, the Stream Decks and the stubbornness; Kiro wrote the code, the tests, the handbook and, yes, this paragraph. About halfway through, the plugin started approving the shell commands of the agent that was building it, so the deck has had a hand in its own construction. We'd argue that's not slop: every change had to pass the tests, the README says what was tested live and what wasn't, and nothing shipped on vibes alone. If you find slop anyway, open an issue. A human will read it, probably with some help.
+**A word about the *ki*.** It stands for Kiro, and also for the AI that wrote most of this. A human brought the idea, the Stream Decks and the stubbornness; AI coding assistants wrote the code, the tests, the handbook and, yes, this paragraph. About halfway through, the plugin started approving the shell commands of the agent that was building it, so the deck has had a hand in its own construction. We'd argue that's not slop: every change had to pass the tests, the README says what was tested live and what wasn't, and nothing shipped on vibes alone. If you find slop anyway, open an issue. A human will read it, probably with some help.
 
 ## Prerequisites
 
