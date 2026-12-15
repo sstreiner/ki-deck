@@ -483,10 +483,12 @@ function stamp(d) {
 export const INSTALL_LOGS_KEPT = 5;
 
 /**
- * Runs the installer. Resolves to the exit code; never rejects. Each run that may change
- * something leaves a log in ~/.ki-deck/logs: what it printed, and every command it ran with its
+ * Runs the installer. Resolves to the exit code; never rejects. Each run that was allowed to
+ * change something (--yes, as the Windows setup and the macOS package run it, or a yes to the
+ * plan) leaves a log in ~/.ki-deck/logs: what it printed, and every command it ran with its
  * result (on screen only when it streams its output), so a failed or partial install on
- * someone else's machine can be read afterwards.
+ * someone else's machine can be read afterwards. A run that was refused or declined changes
+ * nothing, so it writes no log either: not even ~/.ki-deck appears.
  * @param {string[]} argv
  * @param {Deps} deps
  * @returns {Promise<number>}
@@ -516,6 +518,8 @@ export async function install(argv, deps) {
   };
   /** @type {Options | undefined} */
   let options;
+  /** @type {Installer | undefined} */
+  let installer;
   let code = 1;
   try {
     options = parseArgs(argv);
@@ -523,13 +527,14 @@ export async function install(argv, deps) {
       deps.out(USAGE);
       return 0;
     }
-    await new Installer(options, logged).run();
+    installer = new Installer(options, logged);
+    await installer.run();
     code = 0;
   } catch (error) {
     if (error instanceof Fail && error.usage) deps.err(USAGE);
     logged.err(`install: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (options && !options.dry) {
+  if (options && !options.dry && (options.yes || installer?.accepted)) {
     const file = writeInstallLog(deps, argv, started, lines, code);
     if (file) deps.out(`\nInstall log: ${file}`);
   }
@@ -594,6 +599,8 @@ class Installer {
     this.sleep = deps.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.pidOf = deps.bridgePid ?? bridgePid;
     this.isAlive = deps.isAlive ?? processAlive;
+    /** The plan was accepted: --yes, or a yes to "Continue?". */
+    this.accepted = false;
   }
 
   /** @param {string} text */
@@ -814,6 +821,7 @@ class Installer {
       this.say("Nothing changed.");
       return;
     }
+    this.accepted = true; // from here on, the run leaves a log (install())
 
     this.step("Installing scripts");
     for (const sub of ["", "bin", "run", "data", "logs", "backups"]) this.privateDir(sub ? join(this.base, sub) : this.base);

@@ -829,8 +829,17 @@ async function installLogTest(f: ReturnType<typeof fixture>) {
   expect(f.output()).not.toContain("[log]");
   expect(f.output()).toContain(`Install log: ${join(logs, "install-20261112-093005.log")}`);
 
-  // A dry run changes nothing, so it leaves no log either.
+  // A dry run changes nothing, so it leaves no log either; nor does a run that was refused (no
+  // terminal and no --yes) or declined.
   rmSync(logs, { recursive: true });
   expect(await install(["--yes", "--dry-run"], f.deps)).toBe(0);
+  expect(existsSync(logs)).toBe(false);
+  const interactive = f.deps.interactive;
+  f.deps.interactive = false;
+  expect(await install([], f.deps)).toBe(1);
+  f.deps.interactive = true;
+  expect(await install([], f.deps)).toBe(0);
+  f.deps.interactive = interactive;
+  expect(f.output()).toContain("Nothing changed.");
   expect(existsSync(logs)).toBe(false);
 }
