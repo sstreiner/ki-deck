@@ -171,8 +171,9 @@ describe("Copilot's AI credits", () => {
     });
     await client.fetch();
     expect(calls.map((c) => c.args)).toEqual([["api", "--hostname", "github.com", "/copilot_internal/user"]]);
-    expect(calls[0]!.env?.GH_TOKEN).toBeUndefined();
-    expect(calls[0]!.env).toMatchObject({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" });
+    // Only what the probe adds: the PATH and gh's quiet switches, never a copy of the plugin's
+    // environment (which may hold a GH_TOKEN, as it does while release.sh runs the tests).
+    expect(Object.keys(calls[0]!.env ?? {}).filter((k) => k.toUpperCase() !== "PATH").sort()).toEqual(["GH_NO_UPDATE_NOTIFIER", "GH_PROMPT_DISABLED", "NO_COLOR"]);
 
     calls.length = 0;
     account = "me_corp";

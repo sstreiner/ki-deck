@@ -21,9 +21,16 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const lastLine = (text: string) => text.trim().split("\n").filter(Boolean).at(-1)?.trim().slice(0, 200) ?? "";
 
-/** toolEnv (the usual install folders on the PATH) as the plain strings a Runner takes. */
+/**
+ * toolEnv's PATH (the usual install folders), the one variable the probes add: the Runner starts
+ * from the plugin's own environment anyway, and a copy of all of it would carry its secrets
+ * (GH_TOKEN, say) into every options object.
+ */
 function runEnv(): Record<string, string> {
-  return Object.fromEntries(Object.entries(toolEnv()).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const env = toolEnv();
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const path = env[key];
+  return path ? { [key]: path } : {};
 }
 
 // ---- Claude Code ------------------------------------------------------------------------------
