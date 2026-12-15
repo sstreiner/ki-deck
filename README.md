@@ -976,7 +976,7 @@ Checked on Windows Server 2022 with Kiro IDE 1.7.2, Stream Deck 8.0 and a Stream
 
 **Built** (`make win`: `scripts/win/`). `dist/ki-deck-<version>-setup.exe` is the Windows counterpart of the macOS package (10.8), and the same Mac builds it: `scripts/win/build.mjs` unpacks `dist/net.streiner.ki-deck.streamDeckPlugin` and compiles `scripts/win/installer.nsi` with [NSIS](https://nsis.sourceforge.io)'s `makensis`, which runs on macOS (`brew install makensis`), Linux and Windows. Warnings fail the build. It installs for the current user only, with no administrator rights:
 
-1. It refuses when Stream Deck's plugin folder is a link to a repository checkout (a developer PC: update it with `scripts\install.cmd` instead) and changes nothing.
+1. It refuses when Stream Deck's plugin folder is a link to a repository checkout (a developer PC: update it with `scripts\install.cmd` instead) and changes nothing. Its message also says how to switch to the installer: `ki-deck uninstall` first, which removes the link and leaves the checkout.
 2. It quits Stream Deck (`taskkill`, forced after 10 s), replaces `%APPDATA%\Elgato\StreamDeck\Plugins\net.streiner.ki-deck.sdPlugin\` as a whole, and copies `setup\PACKAGED` to `setup\.consented`.
 3. It writes `Uninstall ki-deck.exe` to `%LOCALAPPDATA%\Programs\ki-deck\` and lists ki-deck in Settings, Apps (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\net.streiner.ki-deck`).
 4. If a Stream Deck profile mentions the plugin, it runs `setup\bin\ki-deck.cmd profiles --replace --offline --yes`: the swap of `profiles --replace` (5.1), with backups, while Stream Deck is still quit. `ki-deck.cmd` finds Stream Deck's Node through `%USERPROFILE%\.ki-deck\run\node-path`, else Kiro's.

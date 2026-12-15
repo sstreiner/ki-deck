@@ -141,7 +141,7 @@ Function .onInit
   ; first, so a refused install changes nothing.
   Call PluginIsLink
   ${If} $0 == 1
-    MessageBox MB_ICONSTOP|MB_OK "$PluginDir links to a repository checkout. Update it with scripts\install.cmd there; this installer changed nothing." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "$PluginDir links to a repository checkout, so this installer changed nothing.$\r$\n$\r$\nTo update that install, run scripts\install.cmd in the checkout.$\r$\n$\r$\nTo use this installer instead, first run ki-deck uninstall in a terminal: it removes the link, not the checkout. Then run this installer again; it sets the Kiro side up again." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}
