@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { pathBasename, windowFolder } from "./paths";
-import { categorize, summarize, type ToolCategory } from "./tools";
+import { categorize, describe, summarize, type ToolCategory } from "./tools";
 
 /** Where a session runs. `deck`: a session the plugin itself started over ACP (src/bridge/deck.ts). */
 export type Surface = "ide" | "cli" | "deck";
@@ -76,6 +76,12 @@ export interface ToolCall {
   allowed?: boolean;
   /** The user looked at the session while this call showed "Needs you?" (a press): it stops asking for attention. */
   seen?: boolean;
+  /** The agent's own prompt for it is showing (Claude Code's PermissionRequest): it needs you now, not after a while. */
+  asking?: boolean;
+  /** The deck handed it to the agent's own prompt (Decide in, a timeout, a gate turned off): the deck does not ask again. */
+  handed?: boolean;
+  /** Claude's own question in full (its text and options, redacted), for the request banner. */
+  question?: string;
 }
 
 /** Tool calls in gated categories that ran without their gate hook asking the deck. */
@@ -160,12 +166,14 @@ export function toolKey(name: string, input: unknown): string {
 }
 
 /**
- * A call that has run long enough that the agent may be showing its own prompt for it. Not one
+ * A call that has run long enough that the agent may be showing its own prompt for it, or whose
+ * prompt the agent said it shows (Claude Code's PermissionRequest from its terminal). Not one
  * the deck allowed (no prompt follows), and not one the user already looked at: a long build
  * would otherwise hold the Inbox's first place until it ends.
  */
 function mayNeedYou(t: ToolCall, now: number, mayNeedYouMs: number): boolean {
-  return PROMPTING.has(t.category) && !t.allowed && !t.seen && now - t.since >= mayNeedYouMs;
+  if (t.allowed || t.seen) return false;
+  return t.asking === true || (PROMPTING.has(t.category) && now - t.since >= mayNeedYouMs);
 }
 
 export function attentionOf(s: Session, now: number, mayNeedYouMs: number): Attention | undefined {
@@ -233,12 +241,15 @@ export class SessionRegistry {
         break;
       case "PreToolUse": {
         const toolName = str(event.tool_name) || "tool";
+        const category = categorize(toolName);
         const call: ToolCall = {
           key: toolKey(toolName, event.tool_input),
           name: toolName,
-          category: categorize(toolName),
+          category,
           summary: summarize(toolName, event.tool_input),
           since: now,
+          // Claude's multiple choice always waits for the user: it needs you from the start.
+          ...(category === "question" ? { question: describe(toolName, event.tool_input), asking: true } : {}),
         };
         s.lastTool = call;
         s.counts.tools++;
@@ -264,6 +275,12 @@ export class SessionRegistry {
         s.acknowledged = false;
         s.counts.turns++;
         break;
+      case "PermissionRequest": {
+        // Claude Code shows its own prompt for this call now (no tool_use_id: matched by input).
+        const call = this.findPending(s, str(event.tool_name), event.tool_input);
+        if (call) call.asking = true;
+        break;
+      }
       case "PreCompact":
         s.compacting = true;
         break;
@@ -351,6 +368,19 @@ export class SessionRegistry {
     const key = toolKey(toolName, input);
     const call = s.pending.find((t) => t.key === key && !t.allowed) ?? s.pending.find((t) => t.name === toolName && !t.allowed);
     if (call) call.allowed = true;
+  }
+
+  /** The deck handed this call to the agent's own prompt: when that prompt shows, the deck stays out of it. */
+  toolHanded(id: string, toolName: string, input: unknown): void {
+    const s = this.sessions.get(id);
+    const call = s && this.findPending(s, toolName, input);
+    if (call) call.handed = true;
+  }
+
+  /** Whether the deck already handed this call to the agent's own prompt. */
+  wasHanded(id: string, toolName: string, input: unknown): boolean {
+    const s = this.sessions.get(id);
+    return (s && this.findPending(s, toolName, input))?.handed === true;
   }
 
   /**
@@ -499,6 +529,12 @@ export class SessionRegistry {
     let i = s.pending.findIndex((t) => t.key === key);
     if (i < 0) i = s.pending.findIndex((t) => t.name === toolName);
     return i >= 0 ? s.pending.splice(i, 1)[0] : undefined;
+  }
+
+  /** The pending call with this tool and input, else the oldest with this tool. */
+  private findPending(s: Session, toolName: string, input: unknown): ToolCall | undefined {
+    const key = toolKey(toolName, input);
+    return s.pending.find((t) => t.key === key) ?? s.pending.find((t) => t.name === toolName);
   }
 
   /** Kiro's own background work after the turn ended (AFTER_TURN_TOOLS), not a turn tool. */

@@ -107,6 +107,19 @@ var copilotTools = map[string]string{
 	"tool_search_tool": catPass, "report_intent": catPass, "think": catPass,
 }
 
+// claudeAsksItself: Claude Code tools whose prompt is a question rather than a permission: Claude's
+// own multiple choice (AskUserQuestion). Its answer goes back as the tool's input (the option
+// picked), which the deck cannot give (an Allow without it fails, a Deny refuses the question),
+// so its PermissionRequest is reported, never held. Keep CLAUDE_ASKS_ITSELF in
+// src/bridge/gates.ts in step. Claude's plan (ExitPlanMode) is held: Allow approves it by
+// handing the plan back unchanged (echoesInput).
+var claudeAsksItself = map[string]bool{"AskUserQuestion": true}
+
+// echoesInput: Claude Code tools whose Allow from a PermissionRequest hook must carry the tool's
+// input as updatedInput (Claude Code's hooks reference: ExitPlanMode "needs this field"). The
+// input is handed back as it came, with the plan Claude Code put into it.
+var echoesInput = map[string]bool{"ExitPlanMode": true}
+
 // readOnlyCommands: operations of a gated tool that only read, so no gate holds them.
 var readOnlyCommands = map[string]map[string]bool{
 	"memory": {"list": true, "get": true},
@@ -184,6 +197,29 @@ func answer(out, errOut io.Writer, agent string, d decision) int {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.Encode(doc)
+	out.Write(buf.Bytes())
+	return 0
+}
+
+// answerPermission writes a decision for Claude Code's PermissionRequest hook, which has its own
+// format: hookSpecificOutput.decision.behavior "allow", or "deny" with the reason as its
+// message. Anything else prints nothing, so Claude Code's own prompt decides. Always exit 0:
+// Claude Code reads no exit code as a decision on this event.
+func answerPermission(out io.Writer, d decision, updatedInput json.RawMessage) int {
+	if d.kind != "allow" && d.kind != "deny" {
+		return 0
+	}
+	verdict := map[string]any{"behavior": d.kind}
+	if d.kind == "deny" && d.reason != "" {
+		verdict["message"] = d.reason
+	}
+	if d.kind == "allow" && len(updatedInput) > 0 && json.Valid(updatedInput) {
+		verdict["updatedInput"] = updatedInput
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.Encode(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": verdict}})
 	out.Write(buf.Bytes())
 	return 0
 }

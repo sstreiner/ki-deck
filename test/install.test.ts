@@ -187,6 +187,8 @@ describe.skipIf(process.platform === "win32")("install", () => {
       write(join(run, `companion-${pid}.jsonl`), "{}\n");
       utimesSync(join(run, `companion-${pid}.jsonl`), new Date(Date.now() - age * 60_000), new Date(Date.now() - age * 60_000));
     }
+    // Their older parts (companion 0.11.1): the closed window's goes with it, the others stay.
+    for (const pid of [200, 300, 400]) write(join(run, `companion-${pid}.jsonl.1`), "{}\n");
     // Leftovers: an interrupted install (pid 999 is gone) and one running right now (pid 100).
     write(join(f.base, "bin", "kd-hook.tmp-999"), "half\n");
     write(join(f.base, "bin", "kd-hook.tmp-100"), "in progress\n");
@@ -199,7 +201,7 @@ describe.skipIf(process.platform === "win32")("install", () => {
     // A dry run says what would go and keeps everything.
     await install(["--dry-run", "--yes"], f.deps);
     expect(f.output()).toContain("would remove 2 old backups (the newest 3 of each stay)");
-    expect(f.output()).toContain("would remove 1 traces of closed Kiro windows");
+    expect(f.output()).toContain("would remove 2 traces of closed Kiro windows");
     expect(f.output()).toContain("would remove 4 leftovers of an interrupted install or update");
     expect(readdirSync(backups)).toHaveLength(11);
 
@@ -216,7 +218,13 @@ describe.skipIf(process.platform === "win32")("install", () => {
       "profiles-20261207-171151",
     ]);
     // Closed window 300 goes; 400 is closed too but the newest, which doctor reads.
-    expect(readdirSync(run).filter((n) => n.startsWith("companion-")).sort()).toEqual(["companion-100.jsonl", "companion-200.jsonl", "companion-400.jsonl"]);
+    expect(readdirSync(run).filter((n) => n.startsWith("companion-")).sort()).toEqual([
+      "companion-100.jsonl",
+      "companion-200.jsonl",
+      "companion-200.jsonl.1",
+      "companion-400.jsonl",
+      "companion-400.jsonl.1",
+    ]);
     expect(existsSync(join(f.base, "bin", "kd-hook.tmp-999"))).toBe(false);
     expect(existsSync(join(f.base, "bin", "kd-hook.tmp-100"))).toBe(true); // that install still runs
     expect(existsSync(join(f.home, ".kiro", "hooks", "ki-deck.json.tmp-999"))).toBe(false);
@@ -548,8 +556,11 @@ describe.skipIf(process.platform === "win32")("Claude Code and Copilot hooks", (
     const hooks = claudeHooksOf(f.home).hooks;
     const kdHook = join(f.base, "bin", "kd-hook");
     expect(hooks.PreToolUse).toEqual([{ matcher: "*", hooks: [{ type: "command", command: kdHook, args: ["pretool", "--agent", "claude"], timeout: 600 }] }]);
+    // Claude Code's own prompt reaches the deck, as Kiro's does through the companion.
+    // It stays as long as the prompt may stay open in VS Code: 8 hours, not the gate's 600 s.
+    expect(hooks.PermissionRequest).toEqual([{ matcher: "*", hooks: [{ type: "command", command: kdHook, args: ["permission", "--agent", "claude"], timeout: 28_800 }] }]);
     expect(hooks.Stop).toEqual([{ hooks: [{ type: "command", command: kdHook, args: ["observe", "--agent", "claude"], timeout: 5 }] }]);
-    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd", "PreCompact", "PostCompact"]);
+    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd", "PreCompact", "PostCompact"]);
     expect(modeOf(join(dir, "hooks", "hooks.json"))).toBe(0o644);
     expect(f.output()).toContain("in an open one, run /reload-plugins");
   });

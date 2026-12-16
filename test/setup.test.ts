@@ -1,6 +1,6 @@
 // One-click setup of a packaged plugin (src/bridge/setup.ts), against temporary folders.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -68,6 +68,9 @@ describe("Setup", () => {
 
   it("asks, runs the packaged installer on Set up, logs it and notifies", async () => {
     const { setup, ran, pluginDir, base } = fixture();
+    // Six logs of earlier setups, and the installer's own log, which the installer prunes itself.
+    for (const day of [1, 2, 3, 4, 5, 6]) write(join(base, "logs", `setup-2026110${day}-120000.log`), "old\n");
+    write(join(base, "logs", "install-20261101-120000.log"), "the installer's\n");
     expect(setup.need()).toBe("install");
     await setup.offer();
     expect(ran.map((r) => r.cmd)).toEqual(["/usr/bin/osascript", NODE, "/usr/bin/osascript"]);
@@ -76,6 +79,15 @@ describe("Setup", () => {
     expect(ran[2]!.args).toContain("ki-deck is set up for Stream Deck");
     expect(ran[2]!.args.at(-1)).toContain("Check with: ki-deck doctor");
     expect(readFileSync(join(base, "logs", "setup-20261111-083000.log"), "utf8")).toContain("installed");
+    // The newest 5 setup logs stay, this one included.
+    expect(readdirSync(join(base, "logs")).sort()).toEqual([
+      "install-20261101-120000.log",
+      "setup-20261103-120000.log",
+      "setup-20261104-120000.log",
+      "setup-20261105-120000.log",
+      "setup-20261106-120000.log",
+      "setup-20261111-083000.log",
+    ]);
     expect(setup.need()).toBe("none");
   });
 

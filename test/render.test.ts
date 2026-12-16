@@ -139,6 +139,27 @@ describe("request banner", () => {
   });
 });
 
+describe("the banner for Claude's own question", () => {
+  const question: RequestView = { category: "question", detail: "Which framework? React / Vue", workspace: "shop", waitedMs: 30_000, position: 1, total: 1, answerIn: "in Claude" };
+
+  it("is drawn in the colors of Needs you?, not of a call the deck answers, and says where to answer", () => {
+    for (const parts of [1, 4]) {
+      const header = renderRequest(question, 0, parts, false);
+      expect(header).toContain(">QUESTION<");
+      expect(header).toContain(">answer in Claude<");
+      expect(header).not.toBe(renderRequest({ ...question, answerIn: undefined }, 0, parts, false));
+      expect(header).toContain(COLORS.ink); // dark text on amber
+    }
+    expect(renderRequest(question, 1, 4, false)).toContain("Which");
+  });
+
+  it("shows on the Session key what is asked", () => {
+    const asking: Session = { ...base, pending: [{ key: "q", name: "AskUserQuestion", category: "question", summary: "Framework", since: 0, asking: true }] };
+    // Seen live: "question: Nam…" left 4 of the key's 14 characters for what was asked.
+    expect(tileModel(asking, { kind: "may-need-you", since: 0 }, 5_000, false)).toMatchObject({ state: "may-need-you", detail: "asks: Framework" });
+  });
+});
+
 describe("agent marks", () => {
   const several = ["kiro", "claude", "copilot"] as const;
   const target: DecisionTarget = { category: "shell", summary: "make deploy", workspace: "shop", position: 1, total: 2 };

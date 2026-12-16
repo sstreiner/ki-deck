@@ -67,9 +67,9 @@ export class RequestKey extends SingletonAction<RequestSettings> {
 
   override async onKeyDown(ev: KeyDownEvent<RequestSettings>): Promise<void> {
     if (!ev.action.isKey()) return;
-    const approval = this.bridge.targetApproval();
-    if (!approval) await this.flash.show(ev.action, "nope", "nothing waiting");
-    else if (!(await this.bridge.focus(approval.sessionId))) await this.flash.show(ev.action, "nope", "could not focus");
+    const sessionId = this.bridge.targetApproval()?.sessionId ?? this.bridge.waitingQuestion()?.session.id;
+    if (!sessionId) await this.flash.show(ev.action, "nope", "nothing waiting");
+    else if (!(await this.bridge.focus(sessionId))) await this.flash.show(ev.action, "nope", "could not focus");
   }
 
   /** Adding or removing a key changes every key's place in the banner. */
@@ -92,16 +92,30 @@ export class RequestKey extends SingletonAction<RequestSettings> {
   private async renderAll(): Promise<void> {
     const pending = this.bridge.approvals.pending();
     const approval = pending[0];
-    const view: RequestView | undefined = approval && {
-      category: approval.category,
-      detail: approval.detail,
-      workspace: approval.workspace,
-      waitedMs: Date.now() - approval.createdAt,
-      position: 1,
-      total: pending.length,
-      ...(approval.agent ? { agent: approval.agent } : {}),
-      surface: this.bridge.approvalSurface(approval),
-    };
+    // With no call waiting for the deck: Claude's own question, which only Claude Code answers.
+    const question = approval ? undefined : this.bridge.waitingQuestion();
+    const view: RequestView | undefined = approval
+      ? {
+          category: approval.category,
+          detail: approval.detail,
+          workspace: approval.workspace,
+          waitedMs: Date.now() - approval.createdAt,
+          position: 1,
+          total: pending.length,
+          ...(approval.agent ? { agent: approval.agent } : {}),
+          surface: this.bridge.approvalSurface(approval),
+        }
+      : question && {
+          category: "question",
+          detail: question.call.question ?? question.call.summary,
+          workspace: question.session.workspace,
+          waitedMs: Date.now() - question.call.since,
+          position: 1,
+          total: 1,
+          agent: question.session.agent,
+          surface: question.session.surface,
+          answerIn: question.session.surface === "cli" ? "in terminal" : "in Claude",
+        };
     const presentation = this.bridge.settings.presentationMode;
     const marks = this.bridge.agentsSeen().length > 1;
     for (const a of this.actions) {

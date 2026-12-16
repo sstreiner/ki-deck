@@ -19,7 +19,7 @@
 // opens the bridge's command stream for that alone; no agent hub, no context use, no trace.
 
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
@@ -29,15 +29,18 @@ import { BridgeLink, NOT_OUR_BRIDGE, type CompanionCommand } from "./bridge-link
 import { ContextPoller } from "./context";
 import { HubClient, pickEndpoint, type Endpoint, type HubEvents } from "./hub";
 import { COPILOT_EXTENSIONS, GITHUB_SCOPES, readCopilotQuota } from "./copilot";
+import { askEntry, processAlive, removeClosedWindowTraces, TraceFile } from "./trace";
 import { newerInstalled } from "./update";
 
 /** Must equal extension/package.json "version" (a test checks). Traced at start for `doctor`. */
-export const VERSION = "0.11.0";
+export const VERSION = "0.11.1";
 const EXTENSION_ID = "sstreiner.ki-deck-companion";
 /** Kiro's agent extension, which starts each window's agent (and decides then whether hooks run). */
 const KIRO_AGENT_ID = "kiro.kiroAgent";
 const BASE = process.env.KI_DECK_HOME || join(homedir(), ".ki-deck");
 const TRACE = join(BASE, "run", `companion-${process.pid}.jsonl`);
+/** This window's trace (trace.ts): the companion's own events only, at most about 1 MB. */
+const traceFile = new TraceFile(TRACE);
 const RETRY_MS = 5000;
 /** How often the window looks for a newer installed companion (install.sh updates it in place). */
 const UPDATE_CHECK_MS = 60_000;
@@ -89,7 +92,7 @@ const contexts = new ContextPoller({
 });
 
 /** Events of a short-lived connection: everything it receives meanwhile is ignored. */
-const QUIET: HubEvents = { ask: () => undefined, resolved: () => undefined, sessions: () => undefined, message: () => undefined, closed: () => undefined };
+const QUIET: HubEvents = { ask: () => undefined, resolved: () => undefined, sessions: () => undefined, closed: () => undefined };
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("ki-deck");
@@ -101,6 +104,9 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   log(`companion ${VERSION} started (pid ${process.pid}); trace: ${TRACE}`);
   void trace({ event: "started", version: VERSION, pid: process.pid, trusted: vscode.workspace.isTrusted });
+  void removeClosedWindowTraces(dirname(TRACE), TRACE, processAlive).then((gone) => {
+    if (gone.length) log(`removed the traces of ${gone.length} closed window(s)`);
+  });
   if (vscode.workspace.isTrusted) return start(context);
 
   // Kiro runs no hooks in an untrusted folder, and the companion stays out of it too.
@@ -475,7 +481,7 @@ async function connect(): Promise<void> {
   const client = new HubClient(picked, { name: "ki-deck-companion", version: VERSION }, {
     ask: (ask) => {
       log(`ASK ${ask.title} in ${ask.sessionId}: ${ask.command ?? ask.paths.join(", ")} [${ask.options.map((o) => o.kind).join(", ")}]`);
-      void trace({ event: "ask", ask });
+      void trace({ event: "ask", ...askEntry(ask) });
       void answerAsk(client, ask);
     },
     resolved: (resolved) => {
@@ -490,7 +496,6 @@ async function connect(): Promise<void> {
       }
       void trace({ event: "sessions", changed });
     },
-    message: (direction, message) => void trace({ event: "message", direction, message }),
     closed: (reason) => {
       log(`hub connection ${reason}`);
       void trace({ event: "closed", reason });
@@ -501,10 +506,10 @@ async function connect(): Promise<void> {
     },
   });
   try {
-    const init = await client.connect();
+    await client.connect();
     hub = client;
     log(`observing the agent hub of window ${picked.windowId} on port ${picked.port}`);
-    await trace({ event: "initialized", windowId: picked.windowId, port: picked.port, result: init });
+    await trace({ event: "initialized", windowId: picked.windowId, port: picked.port });
   } catch (err) {
     log(`connect failed: ${String(err)}`);
     client.close();
@@ -527,7 +532,7 @@ async function answerAsk(client: HubClient, ask: PermissionAsk): Promise<void> {
   try {
     await client.respond(ask.toolCallId, option.optionId, decision.kind === "deny" ? decision.reason : undefined);
     log(`ANSWERED ${ask.toolCallId} ${decision.kind}${decision.reason ? `: ${decision.reason}` : ""}`);
-    await trace({ event: "answered", toolCallId: ask.toolCallId, decision });
+    await trace({ event: "answered", toolCallId: ask.toolCallId, decision: decision.kind });
   } catch (err) {
     // Kiro no longer waits for this call (answered elsewhere, or the turn ended).
     log(`answer failed for ${ask.toolCallId}: ${String(err)}`);
@@ -538,15 +543,7 @@ function log(line: string): void {
   output.appendLine(`${new Date().toISOString()} ${line}`);
 }
 
-async function trace(entry: Record<string, unknown>): Promise<void> {
-  try {
-    // Not recursive: after `ki-deck uninstall --purge` a window still running the companion
-    // must not create ~/.ki-deck again.
-    await mkdir(join(BASE, "run"), { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "EEXIST") throw err;
-    });
-    await appendFile(TRACE, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
-  } catch {
-    // the trace is best effort
-  }
+/** One line in this window's trace; best effort (trace.ts). */
+function trace(entry: Record<string, unknown>): Promise<void> {
+  return traceFile.append(entry);
 }

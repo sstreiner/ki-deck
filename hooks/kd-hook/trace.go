@@ -5,6 +5,18 @@ package main
 // did kd-hook take the session for (agent, surface, the harness process), and did the bridge
 // answer. Event names, session IDs and tool names only: never a prompt, a command or a file.
 //
+// And where a slow hook's time goes, so the report can line it up with the agent's own record
+// (Copilot's hook.start and hook.end): kd-hook's time from its first line, then
+//
+//	launch=   from the process's creation to kd-hook's first line (Windows and macOS)
+//	stdin=    reading the event the agent writes
+//	procs=    finding the harness in the process list
+//	seen=     the marker for `ki-deck doctor`
+//	connect=  connecting to the bridge (on Windows with the check of whose pipe it is)
+//	answer=   the bridge's answer (for a held call: the decision on the deck)
+//
+// The line's time is when kd-hook was done, so it started at that minus its time.
+//
 // Bounded: past traceMax the file moves to kd-hook.log.1 (one generation), so the two never
 // hold much more than a megabyte. One append per call; a failed write is ignored, as the hook
 // must never fail for its trace.
@@ -81,8 +93,32 @@ func (s *sys) trace(base, agent string, o origin, mode string, event []byte, res
 	}
 	if !s.start.IsZero() {
 		fields = append(fields, fmt.Sprintf("%dms", time.Since(s.start).Milliseconds()))
+		if !s.created.IsZero() {
+			fields = append(fields, fmt.Sprintf("launch=%dms", max(0, s.start.Sub(s.created).Milliseconds())))
+		}
+		for _, st := range s.steps {
+			fields = append(fields, fmt.Sprintf("%s=%dms", st.name, st.took.Milliseconds()))
+		}
 	}
 	appendTrace(filepath.Join(base, "logs", "kd-hook.log"), strings.Join(fields, " ")+"\n")
+}
+
+// step is one part of a run and how long it took, for the trace.
+type step struct {
+	name string
+	took time.Duration
+}
+
+// took notes the time since `since` as one step of this run.
+func (s *sys) took(name string, since time.Time) {
+	s.note(name, time.Since(since))
+}
+
+// note keeps a step's time; only a real run keeps times (tests leave start zero).
+func (s *sys) note(name string, d time.Duration) {
+	if !s.start.IsZero() {
+		s.steps = append(s.steps, step{name, d})
+	}
 }
 
 func appendTrace(path, line string) {

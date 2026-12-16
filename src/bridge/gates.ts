@@ -9,8 +9,8 @@ import type { Ledger } from "./ledger";
 import type { Logger } from "./logger";
 import type { Notifier } from "./notify";
 import type { HookRequest, Reply } from "./server";
-import type { Agent, SessionRegistry } from "./sessions";
-import { describe, GATE_CATEGORIES, gateCategory, isGateCategory, readsOnly, summarize, type GateCategory } from "./tools";
+import { toolKey, type Agent, type HookEvent, type SessionRegistry } from "./sessions";
+import { categorize, describe, GATE_CATEGORIES, gateCategory, isGateCategory, readsOnly, summarize, type GateCategory } from "./tools";
 
 export const LOCKDOWN_REASON =
   "Blocked by Stream Deck lockdown. Stop, tell the user, and do not retry until they lift it.";
@@ -23,6 +23,22 @@ const decideInAppReason = (agent: Agent | undefined) => `The user chose to decid
 const gateOffReason = (agent: Agent | undefined) => `The Stream Deck gate for this was turned off. Decide in ${appName(agent)}.`;
 /** kd-hook waits 590 s for an answer; answer a little earlier so the reply always arrives. */
 const MAX_GATE_WAIT_MS = 585_000;
+/**
+ * Claude Code's own prompt stays open in VS Code until someone answers it, also while the Mac
+ * sleeps, so the deck holds it as long as its hook may run (8 h, scripts/install/core.mjs).
+ * `gate.timeoutSeconds` is for gated calls, which wait on the deck alone.
+ */
+export const PERMISSION_WAIT_MS = 8 * 3_600_000 - 15_000;
+/**
+ * Claude Code tools whose prompt is a question rather than a permission (its multiple choice): the
+ * answer goes back as the tool's input, the option picked, which the deck cannot give. Never held;
+ * the banner shows the question (bridge.waitingQuestion). kd-hook keeps the same list
+ * (claudeAsksItself in hooks/kd-hook/agents.go). Claude's plan (ExitPlanMode) is held: Allow
+ * approves it, Deny sends Claude back to planning.
+ */
+export const CLAUDE_ASKS_ITSELF: ReadonlySet<string> = new Set(["AskUserQuestion"]);
+/** What Claude reads when the deck does not approve its plan; a deny-with-reason key adds its reason. */
+export const PLAN_DENY_REASON = "The user did not approve the plan on Stream Deck. Stay in plan mode: revise the plan and present it again.";
 
 export interface DecideOptions {
   /** Index into config denyReasons, for deny keys with a preset reason. */
@@ -84,7 +100,15 @@ export class Gates {
     if (!approval) return false;
     if (kind === "deny") {
       const preset = options.reasonIndex !== undefined ? this.deps.settings().denyReasons[options.reasonIndex] : undefined;
-      const reason = preset ? `The user denied this on Stream Deck: ${preset}` : DENY_REASON;
+      // Claude's plan: not "denied" but sent back, with the reason as feedback on it.
+      const plan = approval.category === "plan";
+      const reason = preset
+        ? plan
+          ? `The user did not approve the plan on Stream Deck: ${preset}. Stay in plan mode and revise the plan.`
+          : `The user denied this on Stream Deck: ${preset}`
+        : plan
+          ? PLAN_DENY_REASON
+          : DENY_REASON;
       return approvals.settle(id, { kind, reason, by: options.by });
     }
     if (kind === "ask") {
@@ -197,7 +221,89 @@ export class Gates {
       this.deps.changed();
       return { status: 403, body: outcome.reason ?? DENY_REASON };
     }
+    // The agent shows its own prompt now; Claude Code's PermissionRequest for it must not bring it back.
+    registry.toolHanded(s.id, toolName, request.event.tool_input);
     return askReply(outcome.reason ?? decideInAppReason(s.agent));
+  }
+
+  /**
+   * Claude Code's own prompt for a call (kd-hook `permission`), which its VS Code panel or its
+   * terminal shows next to the deck's: held until a key, the timeout, or an answer in Claude Code
+   * decides. That answer shows as the call running or the turn moving on (answeredInApp), or ends
+   * the hook (the request is aborted). Like Kiro's own prompts, it needs no gate. A call the deck
+   * handed to that prompt (its gate) is not asked again.
+   */
+  async onPermission(request: HookRequest): Promise<Reply> {
+    const { registry, approvals } = this.deps;
+    const now = this.deps.now();
+    const sessionId = typeof request.event.session_id === "string" ? request.event.session_id : "";
+    const s = sessionId ? registry.get(sessionId) : undefined; // the bridge took the event in a moment ago
+    if (!s) return askReply(`Stream Deck could not identify the session. Decide in ${appName(request.meta.agent)}.`);
+    // Lockdown blocks what it blocks everywhere: not reads and the like (kd-hook sends them as "pass").
+    if (this.lockdownCached && request.category !== "pass") return { status: 403, body: LOCKDOWN_REASON };
+    const toolName = typeof request.event.tool_name === "string" ? request.event.tool_name : "tool";
+    const input = request.event.tool_input;
+    if (CLAUDE_ASKS_ITSELF.has(toolName)) return askReply(decideInAppReason(s.agent));
+    if (registry.wasHanded(s.id, toolName, input)) return askReply(decideInAppReason(s.agent));
+
+    const { decision } = approvals.request(
+      {
+        sessionId: s.id,
+        workspace: s.workspace,
+        category: categorize(toolName) === "plan" ? "plan" : isGateCategory(request.category) ? request.category : "tool",
+        toolName,
+        summary: summarize(toolName, input),
+        detail: describe(toolName, input),
+        createdAt: now,
+        agent: s.agent,
+        source: "permission",
+        toolKey: toolKey(toolName, input),
+      },
+      {
+        timeoutMs: PERMISSION_WAIT_MS,
+        // Only when the hook is about to end: the prompt in VS Code stays open, whatever `gate.onTimeout` says.
+        onTimeout: () => ({ kind: "ask", reason: `Nobody answered on Stream Deck in time. Decide in ${appName(s.agent)}.`, by: "timeout" }),
+        signal: request.signal,
+      },
+    );
+    const outcome = await decision;
+    if (outcome.kind === "allow") {
+      registry.toolAllowed(s.id, toolName, input);
+      return { status: 200 };
+    }
+    if (outcome.kind === "deny") {
+      registry.toolDenied(s.id, toolName, input);
+      this.deps.changed();
+      return { status: 403, body: outcome.reason ?? DENY_REASON };
+    }
+    return askReply(outcome.reason ?? decideInAppReason(s.agent));
+  }
+
+  /**
+   * Claude Code's own prompt was answered in its app: the call ran or failed (its PostToolUse or
+   * PostToolUseFailure), or the turn went on without it (Stop, a new prompt, the session's end).
+   * Its request leaves the deck.
+   */
+  answeredInApp(sessionId: string, event: string, hookEvent: HookEvent): void {
+    const waiting = this.deps.approvals.forSession(sessionId).filter((a) => a.source === "permission");
+    if (waiting.length === 0) return;
+    let answered: Approval[];
+    if (event === "PostToolUse" || event === "PostToolUseFailure") {
+      const key = toolKey(typeof hookEvent.tool_name === "string" ? hookEvent.tool_name : "", hookEvent.tool_input);
+      answered = waiting.filter((a) => a.toolKey === key);
+    } else if (event === "Stop" || event === "UserPromptSubmit" || event === "SessionEnd") {
+      answered = waiting;
+    } else {
+      return;
+    }
+    for (const a of answered) this.deps.approvals.settle(a.id, { kind: "ask", reason: `Answered in ${appName(a.agent)}.`, by: "in-app" });
+  }
+
+  /** The session left the deck (its process ended, it ended, it idled out): its own prompts go with it. */
+  sessionGone(sessionId: string): void {
+    for (const a of this.deps.approvals.forSession(sessionId).filter((x) => x.source === "permission")) {
+      this.deps.approvals.settle(a.id, { kind: "ask", reason: `The session ended. Decide in ${appName(a.agent)}.`, by: "session-gone" });
+    }
   }
 
   /** Every approval that starts waiting or gets settled, from any source. */
@@ -229,8 +335,8 @@ export class Gates {
     // Tools kd-hook's lists do not know wait while any gate is on: the last one going off lets them go.
     const released = next.size === 0 ? [...off, "unknown"] : off;
     for (const category of released) {
-      // Gates never front deck sessions, so their requests stay.
-      for (const a of this.deps.approvals.pending().filter((x) => x.category === category && x.source !== "deck")) {
+      // Gates never front deck sessions or Claude Code's own prompts, so their requests stay.
+      for (const a of this.deps.approvals.pending().filter((x) => x.category === category && x.source !== "deck" && x.source !== "permission")) {
         this.deps.approvals.settle(a.id, { kind: "ask", reason: gateOffReason(a.agent), by: "gate-off" });
       }
     }

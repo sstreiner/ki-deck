@@ -5,7 +5,11 @@
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 
-export type ToolCategory = "shell" | "write" | "read" | "web" | "mcp" | "other";
+/** `question` and `plan`: Claude Code asking the user itself (its multiple choice, its plan for approval). */
+export type ToolCategory = "shell" | "write" | "read" | "web" | "mcp" | "question" | "plan" | "other";
+
+/** Claude Code's tools that ask the user something themselves, by category. */
+const ASKING_TOOLS: Readonly<Record<string, ToolCategory>> = { AskUserQuestion: "question", ExitPlanMode: "plan" };
 export type GateCategory = "shell" | "write" | "mcp";
 export const GATE_CATEGORIES: readonly GateCategory[] = ["shell", "write", "mcp"];
 
@@ -82,7 +86,61 @@ const CATEGORY_PATTERNS: ReadonlyArray<[ToolCategory, RegExp]> = [
 
 /** Display category: Kiro's gate category where known, else a guess from the name. */
 export function categorize(toolName: string): ToolCategory {
-  return gateCategory(toolName) ?? CATEGORY_PATTERNS.find(([, pattern]) => pattern.test(toolName))?.[0] ?? "other";
+  return ASKING_TOOLS[toolName] ?? gateCategory(toolName) ?? CATEGORY_PATTERNS.find(([, pattern]) => pattern.test(toolName))?.[0] ?? "other";
+}
+
+interface AskedQuestion {
+  question: string;
+  header: string;
+  options: string[];
+}
+
+/** AskUserQuestion's questions: their text, short label and option labels. */
+function questionsOf(input: unknown): AskedQuestion[] {
+  const list = typeof input === "object" && input !== null ? (input as Record<string, unknown>).questions : undefined;
+  if (!Array.isArray(list)) return [];
+  const text = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+  return list
+    .map((q) => (typeof q === "object" && q !== null ? (q as Record<string, unknown>) : {}))
+    .map((q) => ({
+      question: text(q.question),
+      header: text(q.header),
+      options: (Array.isArray(q.options) ? q.options : []).map((o) => text(typeof o === "object" && o !== null ? (o as Record<string, unknown>).label : o)).filter(Boolean),
+    }))
+    .filter((q) => q.question || q.header);
+}
+
+/** ExitPlanMode's plan (Claude Code puts it into the input for hooks): its title and its lines. */
+function planOf(input: unknown): { title: string; lines: string[] } | undefined {
+  const plan = typeof input === "object" && input !== null ? (input as Record<string, unknown>).plan : undefined;
+  if (typeof plan !== "string" || !plan.trim()) return undefined;
+  const lines = plan
+    .split("\n")
+    .map((l) => l.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s+)/, "").replace(/[*_`]/g, "").trim())
+    .filter(Boolean);
+  const heading = plan.split("\n").find((l) => /^\s*#{1,6}\s+\S/.test(l));
+  const title = heading ? heading.replace(/^\s*#{1,6}\s+/, "").replace(/[*_`]/g, "").trim() : (lines[0] ?? "");
+  // The keys say "plan:" already: "Plan: optional name" would read "plan: Plan: optional name".
+  return { title: title.replace(/^plan\s*[:\-–—]\s*/i, "") || title, lines };
+}
+
+/** What Claude asks itself, for keys and the banner: undefined for any other tool. */
+function asked(toolName: string, input: unknown): { summary: string; detail: string } | undefined {
+  if (toolName === "AskUserQuestion") {
+    const questions = questionsOf(input);
+    if (!questions.length) return undefined;
+    const first = questions[0]!;
+    const more = questions.length > 1 ? ` +${questions.length - 1}` : "";
+    return {
+      summary: `${first.header || first.question}${more}`,
+      detail: questions.map((q) => `${q.question || q.header}${q.options.length ? ` ${q.options.join(" / ")}` : ""}`).join(" ⏎ "),
+    };
+  }
+  if (toolName === "ExitPlanMode") {
+    const plan = planOf(input);
+    return plan && { summary: plan.title, detail: plan.lines.join(" ⏎ ") };
+  }
+  return undefined;
 }
 
 const COMMAND_FIELDS = ["command", "cmd"];
@@ -100,6 +158,8 @@ function patchFiles(input: unknown): string[] {
 
 /** Short, redacted description of what a tool call acts on, for display on a key. */
 export function summarize(toolName: string, input: unknown): string {
+  const question = asked(toolName, input);
+  if (question) return redact(question.summary);
   const files = patchFiles(input);
   if (files.length) return files.length > 1 ? `${shortPath(files[0]!)} +${files.length - 1}` : shortPath(files[0]!);
   const fields = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
@@ -123,6 +183,8 @@ export function describe(toolName: string, input: unknown, max = 400): string {
   const pick = (names: string[]) => names.map((n) => fields[n]).find((v): v is string => typeof v === "string" && v.trim() !== "");
   const clip = (s: string) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
+  const question = asked(toolName, input);
+  if (question) return clip(redact(question.detail));
   const files = patchFiles(input);
   if (files.length) return clip(files.map(tildify).join(" ⏎ "));
 

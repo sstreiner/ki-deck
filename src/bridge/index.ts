@@ -27,6 +27,7 @@ import type { Logger } from "./logger";
 import { Notifier } from "./notify";
 import { Pusher, type Fetch } from "./push";
 import { renderReport, ReportBuilder } from "./report";
+import { ACTIVITY_REPORT, keepNewest, REPORTS_KEPT } from "./retention";
 import { listen, type BridgeServer, type HookRequest, type Reply } from "./server";
 import { SessionSettings } from "./session-settings";
 import {
@@ -43,6 +44,7 @@ import {
   type ToolCall,
 } from "./sessions";
 import { findExecutables, isAlive, runCommand, toolEnv, type Executables, type Runner } from "./system";
+import { LoopStalls } from "./loop-stalls";
 import { ledgerFile, localDate, Today } from "./today";
 import type { GateCategory } from "./tools";
 import { parseUsage, UsageClient, UsageMonitor, type UsageSnapshot, type UsageState, type UsageTiming } from "./usage";
@@ -184,6 +186,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   private readonly seenAgents = new Set<Agent>();
   /** The config the agent glyphs were read for: a reload of config.json reads them again. */
   private agentIconsFor?: Config;
+  /** Stalls of the event loop while the bridge runs (loop-stalls.ts). */
+  private stalls?: LoopStalls;
 
   constructor(private readonly options: BridgeOptions) {
     super();
@@ -227,6 +231,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
         this.sessionSettings.forget(s.id);
         this.companions.forgetSession(s.id);
         this.transcripts.forget(s.id);
+        this.gates.sessionGone(s.id);
         this.log.info(`session ${s.id} (${s.surface}, ${s.workspace || "no workspace"}) removed: ${reason}`);
         // A deck session that leaves the deck (held, idle too long) is closed in kiro-cli too.
         if (reason !== "session-end" && this.deck.owns(s.id)) {
@@ -529,11 +534,13 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       this.log,
       this.paths.key,
     );
+    this.stalls = new LoopStalls(this.log, this.now);
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? TICK_MS);
   }
 
   async stop(): Promise<void> {
     clearInterval(this.timer);
+    this.stalls?.stop();
     for (const agent of AGENTS) this.monitorOf(agent).stop();
     this.transcripts.stop();
     this.usageClient?.close();
@@ -565,6 +572,19 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   /** The approval the Allow and Deny keys act on: the oldest one waiting. */
   targetApproval(): Approval | undefined {
     return this.approvals.pending()[0];
+  }
+
+  /**
+   * The oldest of Claude's own questions waiting in Claude Code (its multiple choice), which only
+   * Claude Code takes the answer to: the request banner shows it while no approval waits.
+   */
+  waitingQuestion(): { session: Session; call: ToolCall } | undefined {
+    for (const { session, attention } of this.inbox()) {
+      if (attention.kind !== "may-need-you") continue;
+      const call = session.pending.find((t) => t.category === "question" && t.asking && !t.seen);
+      if (call) return { session, call };
+    }
+    return undefined;
   }
 
   /**
@@ -712,6 +732,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, `kiro-report-${localDate(now)}.html`);
     await writeFile(file, html, { mode: 0o600 });
+    await keepNewest(dir, ACTIVITY_REPORT, REPORTS_KEPT);
     if (options.open !== false) {
       const step = openFile(file, this.os, this.bins.kdHook);
       const opened = await this.run(step.cmd, step.args, step.env ? { env: step.env } : undefined);
@@ -770,6 +791,11 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       this.observe(request.event, request.meta, undefined, held);
       return held ? this.gates.onGate(request) : { status: 204 };
     }
+    if (request.mode === "permission") {
+      // Claude Code shows its own prompt: held for the deck, except its own questions (only reported).
+      this.observe(request.event, request.meta);
+      return request.category !== "" ? this.gates.onPermission(request) : { status: 204 };
+    }
     this.observe(request.event, request.meta);
     return { status: 204 };
   }
@@ -783,6 +809,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
     const now = this.now();
     const event = typeof hookEvent.hook_event_name === "string" ? hookEvent.hook_event_name : "";
     const s = this.registry.ingest(hookEvent, meta, now);
+    // Claude Code's own prompt answered in VS Code: the call ran, or the turn moved on.
+    if (typeof hookEvent.session_id === "string") this.gates.answeredInApp(hookEvent.session_id, event, hookEvent);
     if (s) {
       // A covered tool with its gate on (or lockdown on) must send a gate request before it runs.
       // Deck sessions run no hooks; the deck answers their permission requests itself.
@@ -897,6 +925,7 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
   }
 
   private tick(): void {
+    this.stalls?.check();
     void this.sessionSettings.refresh();
     let changed = this.registry.tick(this.now());
     // A session known only from a native prompt leaves the deck with its last prompt.
@@ -997,6 +1026,8 @@ export class Bridge extends EventEmitter<{ changed: [] }> {
       agents: this.agentsSeen(),
       // Workspaces whose chats reach the deck only through Kiro's prompts (their window runs no hooks).
       noHooks: this.companionRoutes.noHooksWorkspaces(),
+      // The newest stalls of the event loop: no hook got an answer meanwhile.
+      stalls: this.stalls?.recent ?? [],
     };
   }
 

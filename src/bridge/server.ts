@@ -16,10 +16,15 @@ import { parseAgent, type HookEvent, type HookMeta } from "./sessions";
 export interface HookRequest {
   /**
    * `observe` reports, `gate` holds (Kiro's separate gate hooks), `pretool` both at once: kd-hook's
-   * combined PreToolUse hook reports the call, and holds it when it names a category.
+   * combined PreToolUse hook reports the call, and holds it when it names a category. `permission`
+   * is Claude Code's own prompt for a call (its PermissionRequest hook): held when it names a
+   * category, only reported otherwise (Claude's own questions).
    */
-  mode: "observe" | "gate" | "pretool";
-  /** The gated category (shell, write, mcp, or unknown for a tool kd-hook's lists do not know); empty when nothing holds it. */
+  mode: "observe" | "gate" | "pretool" | "permission";
+  /**
+   * The category of a call held for the deck (shell, write, mcp, or unknown for a tool kd-hook's
+   * lists do not know; for `permission` also pass); empty when nothing holds it.
+   */
   category: string;
   meta: HookMeta;
   event: HookEvent;
@@ -77,7 +82,7 @@ export async function listen(socketPath: string, handlers: Handlers, log: Logger
   const server = createServer((req, res) => {
     const proof = bridgeProof(key, header(req, NONCE_HEADER));
     if (proof) res.setHeader(PROOF_HEADER, proof); // writeHead below keeps it
-    route(req, res, handlers).catch((err: unknown) => {
+    route(req, res, handlers, log).catch((err: unknown) => {
       log.error(`bridge request failed: ${err instanceof Error ? err.message : String(err)}`);
       if (!res.headersSent) send(res, 500, "internal error");
     });
@@ -139,14 +144,14 @@ async function removeStaleSocket(socketPath: string, pipe: boolean): Promise<voi
   if (!pipe) await unlink(socketPath).catch(() => undefined);
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, handlers: Handlers): Promise<void> {
+async function route(req: IncomingMessage, res: ServerResponse, handlers: Handlers, log: Logger): Promise<void> {
   const path = (req.url ?? "/").split("?")[0];
   // Nothing but the proof header (added for every nonce): a client asks this first, on the
   // connection it then sends its request on (src/bridge/endpoint.ts provenConnection).
   if (req.method === "GET" && path === "/v1/proof") return void res.writeHead(204).end();
   if (req.method === "GET" && path === "/v1/health") return json(res, handlers.health());
   if (req.method === "GET" && path === "/v1/sessions") return json(res, handlers.sessions());
-  if (req.method === "POST" && path === "/v1/hook") return handleHook(req, res, handlers);
+  if (req.method === "POST" && path === "/v1/hook") return handleHook(req, res, handlers, log);
   if (req.method === "POST" && path === "/v1/companion/ask") return handleCompanionAsk(req, res, handlers);
   if (req.method === "POST" && path === "/v1/companion/connect") return handleCompanionConnect(req, res, handlers);
   if (req.method === "POST" && path === "/v1/companion/context") {
@@ -189,18 +194,33 @@ function reply(res: ServerResponse, r: Reply): void {
   }
 }
 
-async function handleHook(req: IncomingMessage, res: ServerResponse, handlers: Handlers): Promise<void> {
+/**
+ * A report (or a call nothing holds) answered this late goes to the plugin log: kd-hook waits 1 s
+ * for it, and the agent waits for kd-hook. A held call waits for the deck on purpose.
+ */
+export const SLOW_ANSWER_MS = 250;
+
+async function handleHook(req: IncomingMessage, res: ServerResponse, handlers: Handlers, log: Logger): Promise<void> {
+  const started = performance.now();
   const event = await readObject(req, res);
   if (event === undefined) return;
+  const read = performance.now() - started;
   const signal = closeSignal(res);
-  const reply = await handlers.hook({
+  const request: HookRequest = {
     mode: hookMode(header(req, "x-kd-mode")),
     category: header(req, "x-kd-category"),
     meta: metaFrom(req),
     event: event as HookEvent,
     signal,
-  });
+  };
+  const reply = await handlers.hook(request);
   if (!signal.aborted) send(res, reply.status, reply.body);
+  const held = request.mode === "gate" || ((request.mode === "pretool" || request.mode === "permission") && request.category !== "");
+  const ms = performance.now() - started;
+  if (!held && ms >= SLOW_ANSWER_MS) {
+    const name = typeof event.hook_event_name === "string" ? event.hook_event_name.slice(0, 40) : "?";
+    log.warn(`slow answer to ${name} (${request.meta.agent ?? "kiro"}): ${Math.round(ms)} ms, ${Math.round(read)} ms of it reading the event`);
+  }
 }
 
 async function handleCompanionAsk(req: IncomingMessage, res: ServerResponse, handlers: Handlers): Promise<void> {
@@ -255,7 +275,7 @@ function closeSignal(res: ServerResponse): AbortSignal {
 }
 
 function hookMode(value: string): HookRequest["mode"] {
-  return value === "gate" || value === "pretool" ? value : "observe";
+  return value === "gate" || value === "pretool" || value === "permission" ? value : "observe";
 }
 
 function metaFrom(req: IncomingMessage): HookMeta {

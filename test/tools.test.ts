@@ -82,6 +82,35 @@ describe("categorize", () => {
   });
 });
 
+describe("Claude's own questions and plans", () => {
+  const questions = {
+    questions: [
+      { question: "Which framework?", header: "Framework", options: [{ label: "React" }, { label: "Vue" }], multiSelect: false },
+      { question: "Which database?", header: "Database", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+    ],
+  };
+
+  it("names what Claude asks: the first question's label on keys, every question and its options in the banner", () => {
+    expect(categorize("AskUserQuestion")).toBe("question");
+    expect(summarize("AskUserQuestion", questions)).toBe("Framework +1");
+    expect(describeCall("AskUserQuestion", questions)).toBe("Which framework? React / Vue ⏎ Which database? Postgres / SQLite");
+    expect(summarize("AskUserQuestion", { questions: [{ question: "Ship it?" }] })).toBe("Ship it?");
+    expect(summarize("AskUserQuestion", {})).toBe("AskUserQuestion");
+  });
+
+  it("names a plan by its heading, and shows its lines without Markdown, credentials masked", () => {
+    const plan = { plan: "Some intro\n\n## Rotate the **API** key\n- set token=abc123secretvalue in `.env`\n- restart", planFilePath: "/x/plan.md" };
+    expect(categorize("ExitPlanMode")).toBe("plan");
+    expect(summarize("ExitPlanMode", plan)).toBe("Rotate the API key");
+    expect(describeCall("ExitPlanMode", plan)).toBe("Some intro ⏎ Rotate the API key ⏎ set token=••• in .env ⏎ restart");
+    expect(summarize("ExitPlanMode", { plan: "Just do it" })).toBe("Just do it");
+    // Seen live: Claude titles its plan "Plan: …", and the keys put "plan:" in front already.
+    expect(summarize("ExitPlanMode", { plan: "# Plan: Optional name argument for greet.sh\n1. Read $1" })).toBe("Optional name argument for greet.sh");
+    expect(summarize("ExitPlanMode", { plan: "## Plan\n1. Read $1" })).toBe("Plan");
+    expect(summarize("ExitPlanMode", {})).toBe("ExitPlanMode");
+  });
+});
+
 describe("summarize", () => {
   it("uses the first line of a command", () => {
     expect(summarize("execute_bash", { command: "npm test\necho done" })).toBe("npm test");

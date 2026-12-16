@@ -4,6 +4,9 @@
 //	                           it for the deck (agents.go has the tool lists). The hook files of
 //	                           Claude Code and Copilot use it, and Kiro's since the combined hook.
 //	kd-hook observe            Report only. Prints nothing and always exits 0.
+//	kd-hook permission         Claude Code's PermissionRequest: its own prompt is about to show.
+//	                           The deck shows the same question, and either side answers it (the
+//	                           VS Code panel and the terminal both show their prompt meanwhile).
 //	kd-hook gate <category>    PreToolUse gate for shell, write or mcp (Kiro hook files before the
 //	                           combined hook; kept so chats that loaded them keep working).
 //	... --agent kiro|claude|copilot   Whose hook format and rules (default kiro).
@@ -53,6 +56,10 @@ var (
 	observeTimeout = 1 * time.Second
 	// Kiro's hook timeout for gates is 600 s; answer before it does.
 	gateTimeout = 590 * time.Second
+	// Claude Code's own prompt in VS Code waits for the user as long as it takes, so the deck holds
+	// it as long as its hook may run (8 h in the hook file, permissionHookSeconds in
+	// scripts/install/core.mjs). This clock pauses while the Mac sleeps; Claude Code's does not.
+	permissionTimeout = 8*time.Hour - 10*time.Second
 )
 
 const (
@@ -76,7 +83,11 @@ type sys struct {
 	ppid     int
 	procs    procTable
 	dial     func(endpoint string, timeout time.Duration) (io.ReadWriteCloser, error)
-	start    time.Time // when this process started, for the trace; zero in tests
+	// For the trace (trace.go): when kd-hook's first line ran (zero in tests, which then keep no
+	// times), when the system created the process (zero where unknown), and the steps so far.
+	start   time.Time
+	created time.Time
+	steps   []step
 }
 
 func main() {
@@ -84,6 +95,7 @@ func main() {
 	home, _ := os.UserHomeDir()
 	s := &sys{
 		start:    start,
+		created:  processCreated(),
 		args:     os.Args[1:],
 		getenv:   os.Getenv,
 		home:     home,
@@ -160,6 +172,8 @@ func run(s *sys) int {
 		return printTools(s)
 	case "pretool":
 		return pretool(s, agent, base)
+	case "permission":
+		return permission(s, agent, base)
 	case "_skip":
 		return pass(s) // never report: the same event also reaches the entry that does
 	case "observe":
@@ -180,9 +194,13 @@ func run(s *sys) int {
 		return pass(s)
 	}
 
+	t := time.Now()
 	event, _ := io.ReadAll(io.LimitReader(s.stdin, maxEvent))
 	drain(s)
+	s.took("stdin", t)
+	t = time.Now()
 	o := s.origin(agent)
+	s.took("procs", t)
 	if o.foreign {
 		s.trace(base, agent, o, mode, event, "foreign: another agent ran this hook file, not reported")
 		return 0 // another agent ran this hook file: not ours to report
@@ -195,7 +213,7 @@ func run(s *sys) int {
 	endpoint := endpointFor(base, s.goos)
 
 	if mode == "observe" {
-		markSeen(base, agent, o)
+		s.markSeen(base, agent, o)
 		status, _, why := post(s, endpoint, headers, event, observeTimeout)
 		s.trace(base, agent, o, mode, event, outcome(status, why))
 		return 0 // observers never influence the agent
@@ -220,8 +238,10 @@ func run(s *sys) int {
 // (agents.go): a tool known to be harmless always passes; a tool the list does not know is held
 // while any gate or lockdown is on, so a new tool cannot slip past them.
 func pretool(s *sys, agent, base string) int {
+	t := time.Now()
 	event, _ := io.ReadAll(io.LimitReader(s.stdin, maxEvent))
 	drain(s)
+	s.took("stdin", t)
 	var ev struct {
 		ToolName  string          `json:"tool_name"`
 		ToolInput json.RawMessage `json:"tool_input"`
@@ -229,7 +249,9 @@ func pretool(s *sys, agent, base string) int {
 	json.Unmarshal(event, &ev) // unreadable: an unknown tool, held while anything is gated
 	category := toolCategory(agent, ev.ToolName, ev.ToolInput)
 
+	t = time.Now()
 	o := s.origin(agent)
+	s.took("procs", t)
 	if o.foreign {
 		s.trace(base, agent, o, "pretool", event, "foreign: another agent ran this hook file, not reported")
 		return 0
@@ -248,16 +270,69 @@ func pretool(s *sys, agent, base string) int {
 	endpoint := endpointFor(base, s.goos)
 	if !held {
 		if !isProbe(s) {
-			markSeen(base, agent, o)
+			s.markSeen(base, agent, o)
 			status, _, why := post(s, endpoint, headers, event, observeTimeout)
 			s.trace(base, agent, o, "pretool", event, outcome(status, why))
 		}
 		return answer(s.stdout, s.stderr, agent, decision{kind: "none"})
 	}
-	markSeen(base, agent, o)
+	s.markSeen(base, agent, o)
 	status, body, why := post(s, endpoint, headers, event, gateTimeout)
 	s.trace(base, agent, o, "pretool "+category+" held", event, outcome(status, why))
 	return answer(s.stdout, s.stderr, agent, bridgeDecision(status, body, agent))
+}
+
+// permission is Claude Code's PermissionRequest hook: Claude Code's own rules left this call to
+// the user, and its prompt is about to show. Its VS Code panel and its terminal both show that
+// prompt while the hook runs (checked with a 20 s hook, Claude Code 2.1.346 and 2.1.349), and
+// whichever answers first decides, so the call is held for the deck as Kiro's own prompts are
+// (through the companion): Allow or Deny on the deck answer it; an answer in Claude Code shows
+// as the call running or the turn moving on. Without an answer from the deck (no bridge, a
+// timeout, "decide in the app") nothing is printed and the prompt decides. Lockdown denies it at
+// once, as it does Kiro's.
+func permission(s *sys, agent, base string) int {
+	t := time.Now()
+	event, _ := io.ReadAll(io.LimitReader(s.stdin, maxEvent))
+	drain(s)
+	s.took("stdin", t)
+	var ev struct {
+		ToolName  string          `json:"tool_name"`
+		ToolInput json.RawMessage `json:"tool_input"`
+	}
+	json.Unmarshal(event, &ev)
+	category := toolCategory(agent, ev.ToolName, ev.ToolInput)
+
+	t = time.Now()
+	o := s.origin(agent)
+	s.took("procs", t)
+	if o.foreign || isProbe(s) {
+		return 0 // another agent's hook file, or ki-deck's own usage check: not ours to answer
+	}
+	if category != catPass && exists(filepath.Join(base, "lockdown")) {
+		s.trace(base, agent, o, "permission", event, "denied: lockdown")
+		return answerPermission(s.stdout, decision{kind: "deny", reason: lockdownReason}, nil)
+	}
+	var echo json.RawMessage
+	if echoesInput[ev.ToolName] {
+		echo = ev.ToolInput
+	}
+	// A question only Claude Code can take the answer to (its multiple choice, a plan) is only reported.
+	held := !claudeAsksItself[ev.ToolName]
+	sent := ""
+	if held {
+		sent = category // a category tells the bridge to hold it
+	}
+	headers := append([][2]string{{"X-KD-Mode", "permission"}, {"X-KD-Category", sent}, {"X-KD-Agent", agent}}, o.headers(s.getenv)...)
+	endpoint := endpointFor(base, s.goos)
+	s.markSeen(base, agent, o)
+	if !held {
+		status, _, why := post(s, endpoint, headers, event, observeTimeout)
+		s.trace(base, agent, o, "permission", event, outcome(status, why))
+		return 0
+	}
+	status, body, why := post(s, endpoint, headers, event, permissionTimeout)
+	s.trace(base, agent, o, "permission held", event, outcome(status, why))
+	return answerPermission(s.stdout, bridgeDecision(status, body, agent), echo)
 }
 
 // isProbe: the session is ki-deck's own usage check (`claude -p /usage`, src/bridge/agent-usage.ts),
@@ -280,7 +355,9 @@ func (s *sys) origin(agent string) origin {
 // markSeen leaves a marker so `ki-deck doctor` can prove each agent calls the hooks on each
 // surface: run/seen-<surface> for Kiro (the names doctor always read), run/seen-<agent>-<surface>
 // for the others.
-func markSeen(base, agent string, o origin) {
+func (s *sys) markSeen(base, agent string, o origin) {
+	t := time.Now()
+	defer s.took("seen", t)
 	name := "seen-" + o.surface
 	if agent != agentKiro {
 		name = "seen-" + agent + "-" + o.surface
@@ -310,7 +387,7 @@ func readGated(path string) map[string]bool {
 func printTools(s *sys) int {
 	enc := json.NewEncoder(s.stdout)
 	enc.SetEscapeHTML(false)
-	enc.Encode(map[string]any{"kiro": kiroTools, "claude": claudeTools, "copilot": copilotTools, "readOnlyCommands": readOnlyCommands})
+	enc.Encode(map[string]any{"kiro": kiroTools, "claude": claudeTools, "copilot": copilotTools, "readOnlyCommands": readOnlyCommands, "claudeAsksItself": claudeAsksItself})
 	return 0
 }
 
@@ -367,7 +444,8 @@ func isGated(path, category string) bool {
 }
 
 // post sends the event and returns the bridge's status and body; status 0 when it did not
-// answer in time or could not be reached, and then `why` says which (for the trace).
+// answer in time or could not be reached, and then `why` says which (for the trace). The trace
+// gets how long connecting took and then the answer; only `connect` when it never connected.
 func post(s *sys, endpoint string, headers [][2]string, event []byte, timeout time.Duration) (status int, body []byte, why string) {
 	type result struct {
 		status int
@@ -375,12 +453,25 @@ func post(s *sys, endpoint string, headers [][2]string, event []byte, timeout ti
 		why    string
 	}
 	done := make(chan result, 1)
+	begin := time.Now()
+	connected := make(chan time.Duration, 1) // sent before `done`, so it is there when `done` is
+	defer func() {
+		total := time.Since(begin)
+		select {
+		case c := <-connected:
+			s.note("connect", c)
+			s.note("answer", total-c)
+		default:
+			s.note("connect", total)
+		}
+	}()
 	go func() {
 		conn, err := s.dial(endpoint, timeout)
 		if err != nil {
 			done <- result{why: "not reachable: " + err.Error()}
 			return
 		}
+		connected <- time.Since(begin)
 		defer conn.Close()
 		status, body, err := exchange(conn, "/v1/hook", headers, event)
 		if err != nil {

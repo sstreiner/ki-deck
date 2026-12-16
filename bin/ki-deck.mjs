@@ -7,7 +7,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { homedir, release, version } from "node:os";
@@ -1464,26 +1464,258 @@ export function redactReport(text, home) {
 /** Lines that may quote what a user typed or a tool got; left out of everything the report copies from other programs' logs. */
 const MAY_QUOTE_INPUT = /"prompt"|tool_?input|toolArgs|"input"|"arguments"/i;
 
+/** Debug reports kept in ~/.ki-deck/reports: each run removes the older ones. */
+export const DEBUG_REPORTS_KEPT = 5;
+
+/**
+ * Removes the files in `dir` that match `pattern`, but the newest `keep` (their names carry their
+ * time, so they sort by it), as the bridge does with its own (src/bridge/retention.ts).
+ * @param {string} dir @param {RegExp} pattern @param {number} keep
+ */
+export function keepNewestFiles(dir, pattern, keep) {
+  const names = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => pattern.test(n)).sort();
+  for (const name of names.slice(0, Math.max(0, names.length - keep))) rmSync(join(dir, name), { force: true });
+}
+
+/** @param {unknown} v @returns {Record<string, unknown> | undefined} */
+const recordOf = (v) => (typeof v === "object" && v !== null && !Array.isArray(v) ? /** @type {Record<string, unknown>} */ (v) : undefined);
+
+/**
+ * A companion trace line as the report may copy it: the companion's own events, by IDs, kinds,
+ * statuses and folders (src/companion/trace.ts). Companions up to 0.11.0 also traced every hub
+ * message (chats and diffs) and each ask's command, files and text: none of that is kept.
+ * Undefined for a line to leave out.
+ * @param {unknown} entry
+ * @returns {Record<string, unknown> | undefined}
+ */
+export function safeCompanionEntry(entry) {
+  const e = recordOf(entry);
+  if (!e) return undefined;
+  /** Scalar fields of `o` named in `keys`. @param {unknown} o @param {string[]} keys */
+  const pick = (o, ...keys) =>
+    Object.fromEntries(keys.map((k) => [k, recordOf(o)?.[k]]).filter(([, v]) => typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && v.length <= 300)));
+  /** @param {unknown} v */
+  const strings = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === "string").map((s) => s.slice(0, 300)) : []);
+  /** @param {unknown} v */
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const base = pick(e, "ts", "event");
+  switch (e.event) {
+    case "started":
+      return { ...base, ...pick(e, "version", "pid", "trusted") };
+    case "refused":
+    case "closed":
+      return { ...base, ...pick(e, "reason") };
+    case "trusted-late":
+      return base;
+    case "endpoints":
+      return { ...base, folders: strings(e.folders), endpoints: list(e.endpoints).map((x) => ({ ...pick(x, "windowId", "port"), folders: strings(recordOf(x)?.folders) })), ...pick(e, "picked") };
+    case "initialized":
+      return { ...base, ...pick(e, "windowId", "port") };
+    case "ask": {
+      const ask = recordOf(e.ask) ?? e; // up to 0.11.0 the whole ask, nested
+      const options = list(ask.options).map((o) => (typeof o === "string" ? o : recordOf(o)?.kind)).filter((k) => typeof k === "string");
+      return { ...base, ...pick(ask, "toolCallId", "sessionId", "consentRound", "toolId", "capability"), options };
+    }
+    case "resolved":
+      return { ...base, ...pick(recordOf(e.resolved) ?? e, "toolCallId", "sessionId", "consentRound") };
+    case "answered": {
+      const decision = typeof e.decision === "string" ? e.decision : recordOf(e.decision)?.kind;
+      return { ...base, ...pick(e, "toolCallId"), ...(typeof decision === "string" ? { decision } : {}) };
+    }
+    case "sessions":
+      return { ...base, changed: list(e.changed).map((c) => pick(c, "sessionId", "status")) };
+    default:
+      return undefined; // "message" (a hub message), or an event this version does not know
+  }
+}
+
+/**
+ * The last `n` lines of a companion trace that the report may copy (safeCompanionEntry), and how
+ * many it left out.
+ * @param {string} text @param {number} n
+ */
+export function companionTraceLines(text, n) {
+  /** @type {string[]} */
+  const kept = [];
+  let dropped = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    let entry;
+    try {
+      entry = safeCompanionEntry(JSON.parse(line));
+    } catch {
+      entry = undefined; // a line cut off
+    }
+    if (entry) kept.push(JSON.stringify(entry));
+    else dropped++;
+  }
+  return { lines: kept.slice(-n), dropped };
+}
+
+/** Up to `bytes` from the end of a file, without the line cut off at its start. @param {string} path @param {number} bytes */
+function textTail(path, bytes) {
+  try {
+    const size = statSync(path).size;
+    const start = Math.max(0, size - bytes);
+    const buffer = Buffer.alloc(size - start);
+    const fd = openSync(path, "r");
+    try {
+      readSync(fd, buffer, 0, buffer.length, start);
+    } finally {
+      closeSync(fd);
+    }
+    const text = buffer.toString("utf8");
+    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Times of program starts: the first, and min, median and max of the rest.
+ * @param {number[]} ms
+ */
+export function startTimes(ms) {
+  if (!ms.length) return "no run";
+  const [first, ...rest] = ms.map((m) => Math.round(m));
+  const sorted = [...rest].sort((a, b) => a - b);
+  return rest.length ? `first ${first} ms, then min ${sorted[0]}, median ${median(sorted)}, max ${sorted[sorted.length - 1]} ms (${rest.length} runs)` : `${first} ms`;
+}
+
+/**
+ * How long this computer takes to start kd-hook, and a program of the system's own: a new
+ * process each time, waited for, as an agent starts a hook. A security tool that checks kd-hook
+ * at each start shows as the gap between the two lines, one that checks a new program once as a
+ * slow first run.
+ */
+function processStarts() {
+  const runs = 11;
+  /** @param {string} cmd @param {string[]} args */
+  const time = (cmd, args) => {
+    /** @type {number[]} */
+    const ms = [];
+    for (let i = 0; i < runs; i++) {
+      const begin = process.hrtime.bigint();
+      const r = spawnSync(cmd, args, { stdio: "ignore", windowsHide: true, timeout: 15_000 });
+      if (r.error) return `does not start: ${r.error.message}`;
+      ms.push(Number(process.hrtime.bigint() - begin) / 1e6);
+    }
+    return startTimes(ms);
+  };
+  const system = WIN ? { label: "cmd.exe /d /c exit", cmd: join(SYSTEM, "System32", "cmd.exe"), args: ["/d", "/c", "exit"] } : { label: "/usr/bin/true", cmd: "/usr/bin/true", args: [] };
+  return [
+    `kd-hook version     ${existsSync(KD_HOOK) ? time(KD_HOOK, ["version"]) : "missing"}`,
+    `${system.label.padEnd(20)}${time(system.cmd, system.args)}`,
+  ].join("\n");
+}
+
+/** Copilot's hook types, by the events of ki-deck's hook file that kd-hook's trace names. */
+const COPILOT_HOOK_EVENTS = /** @type {Record<string, string>} */ ({
+  sessionStart: "SessionStart",
+  userPromptSubmitted: "UserPromptSubmit",
+  preToolUse: "PreToolUse",
+  postToolUse: "PostToolUse",
+  postToolUseFailure: "PostToolUseFailure",
+  agentStop: "Stop",
+  sessionEnd: "SessionEnd",
+  preCompact: "PreCompact",
+});
+
+/**
+ * @typedef {{ end: number, agent: string, event: string, session: string, total: number, launch?: number, steps: Array<[string, number]> }} TraceLine
+ * `end`: when kd-hook was done; `total`: its time from its first line; `launch`: from the
+ * process's creation to that line (kd-hook after 0.15.1, Windows and macOS); the steps in order.
+ */
+
+/**
+ * The lines of kd-hook's trace (hooks/kd-hook/trace.go) that carry kd-hook's time.
+ * @param {string} text
+ * @returns {TraceLine[]}
+ */
+export function parseTrace(text) {
+  /** @type {TraceLine[]} */
+  const lines = [];
+  for (const line of text.split(/\r?\n/)) {
+    // time agent surface mode... event session= tool= harness=name(pid) -> outcome 12ms step=3ms...
+    const m = /^(\S+) (\S+) \S+ \S+ .*?(\S+) session=(\S+) tool=\S+ harness=.*?\(-?\d+\) -> .*? (\d+)ms((?: [a-z]+=\d+ms)*)$/.exec(line);
+    const end = m ? Date.parse(m[1] ?? "") : NaN;
+    if (!m || Number.isNaN(end)) continue;
+    /** @type {Array<[string, number]>} */
+    const steps = [...(m[6] ?? "").matchAll(/ ([a-z]+)=(\d+)ms/g)].map((s) => [s[1] ?? "", Number(s[2])]);
+    const launch = steps.find(([name]) => name === "launch")?.[1];
+    lines.push({
+      end,
+      agent: m[2] ?? "",
+      event: m[3] ?? "",
+      session: m[4] ?? "",
+      total: Number(m[5]),
+      ...(launch !== undefined ? { launch } : {}),
+      steps: steps.filter(([name]) => name !== "launch"),
+    });
+  }
+  return lines;
+}
+
+/** The median of some numbers (the mean of the middle two for an even count). @param {number[]} sorted ascending */
+function median(sorted) {
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? (sorted[mid] ?? 0) : Math.round(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
+}
+
+/**
+ * One hook run as Copilot recorded it, lined up with kd-hook's trace line for it: the time
+ * before kd-hook's first line (split at the process's creation when the trace knows it), kd-hook's
+ * own time and steps, and the time after it until Copilot noted the end.
+ * @param {{ type: string, start: number, end: number, ok: boolean }} run
+ * @param {TraceLine[]} trace this session's Copilot lines
+ * @param {Set<TraceLine>} used lines already given to an earlier run
+ */
+function explainRun(run, trace, used) {
+  const head = `${new Date(run.start).toISOString().slice(11, 23)} ${run.type.padEnd(21)} ${run.ok ? "ok  " : "FAIL"} ${String(run.end - run.start).padStart(5)}`;
+  const event = COPILOT_HOOK_EVENTS[run.type];
+  if (!event) return `${head}   not one of ki-deck's hooks`;
+  // Both clocks tick (up to 16 ms on Windows); a run Copilot gave up on may start kd-hook later still.
+  const slack = 20;
+  const latest = run.ok ? run.end + slack : run.end + 60_000;
+  const line = trace.find((l) => !used.has(l) && l.event === event && l.end - l.total >= run.start - slack && l.end - l.total <= latest);
+  if (!line) return `${head}   no kd-hook trace line for it`;
+  used.add(line);
+  const kdStart = line.end - line.total;
+  const before = Math.max(0, kdStart - run.start);
+  const split = line.launch !== undefined ? ` (until created ${Math.max(0, before - line.launch)}, launch ${line.launch})` : "";
+  const steps = line.steps.length ? ` (${line.steps.map(([name, ms]) => `${name} ${ms}`).join(", ")})` : "";
+  const after = run.end - line.end;
+  const tail = after >= 0 ? ` + after ${after}` : `; Copilot stopped waiting ${-after} before kd-hook ended`;
+  return `${head} = before ${before}${split} + kd-hook ${line.total}${steps}${tail}`;
+}
+
 /**
  * What the Copilot runtime recorded of its hooks, from its newest sessions' events.jsonl: per
  * hook type how often it ran, failed and took, and the warnings that name hooks. Only names,
  * counts, times and error messages; never a hook's input or output (prompts, tool calls).
  * No hook at all in a session that had turns means ki-deck's hooks were not loaded for it.
+ * For the newest two sessions, their last hook runs one by one, lined up with kd-hook's trace
+ * (`trace`: its text), so a slow hook shows whether the time went before kd-hook ran, in it, or after.
  * @param {string} copilotHome
+ * @param {string} [trace]
  */
-export function copilotHookRecord(copilotHome) {
+export function copilotHookRecord(copilotHome, trace = "") {
   const root = join(copilotHome, "session-state");
   const dirs = newestFiles(root, /^[0-9a-f-]{36}$/);
   if (!dirs.length) return `${root}: ${existsSync(root) ? "no sessions" : "missing (no Copilot runtime session on this computer yet)"}`;
   const out = [`${root}: ${dirs.length} session(s), the newest 5:`];
+  const traced = parseTrace(trace).filter((l) => l.agent === "copilot");
+  let listed = 0; // sessions whose runs are listed one by one
   for (const dir of dirs.slice(0, 5)) {
     const file = join(dir, "events.jsonl");
     if (!existsSync(file)) {
       out.push(`  ${basename(dir)}  ${new Date(statSync(dir).mtimeMs).toISOString()}  no events (opened, nothing sent)`);
       continue;
     }
-    /** @type {Map<string, number>} */
+    /** @type {Map<string, { type: string, start: number }>} */
     const started = new Map();
+    /** @type {Array<{ type: string, start: number, end: number, ok: boolean }>} */
+    const runs = [];
     /** @type {Record<string, { runs: number, failed: number, ms: number[], errors: Set<string> }>} */
     const byType = {};
     /** @type {string[]} */
@@ -1509,12 +1741,16 @@ export function copilotHookRecord(copilotHome) {
         last = e.timestamp ?? last;
         const d = e.data ?? {};
         if (type === "user.message") turns++;
-        else if (type === "hook.start") started.set(d.hookInvocationId, Date.parse(e.timestamp));
+        else if (type === "hook.start") started.set(d.hookInvocationId, { type: String(d.hookType), start: Date.parse(e.timestamp) });
         else if (type === "hook.end") {
           const t = (byType[d.hookType] ??= { runs: 0, failed: 0, ms: [], errors: new Set() });
           t.runs++;
           const since = started.get(d.hookInvocationId);
-          if (since !== undefined) t.ms.push(Date.parse(e.timestamp) - since);
+          const end = Date.parse(e.timestamp);
+          if (since !== undefined && !Number.isNaN(since.start) && !Number.isNaN(end)) {
+            t.ms.push(end - since.start);
+            runs.push({ type: since.type, start: since.start, end, ok: Boolean(d.success) });
+          }
           if (!d.success) {
             t.failed++;
             if (t.errors.size < 2 && d.error?.message) t.errors.add(String(d.error.message).replace(/\s+/g, " ").slice(0, 200));
@@ -1531,10 +1767,30 @@ export function copilotHookRecord(copilotHome) {
     if (!types.length) out.push(turns ? "    no hook ran: ki-deck's hooks were not loaded for this session" : "    no hook ran");
     for (const [type, t] of types) {
       const ms = [...t.ms].sort((a, b) => a - b);
-      const median = ms.length ? `, median ${ms[ms.length >> 1]} ms, max ${ms[ms.length - 1]} ms` : "";
-      out.push(`    ${type}: ${t.runs} run(s), ${t.failed} failed${median}${[...t.errors].map((m) => `\n      error: ${m}`).join("")}`);
+      const times = ms.length ? `, min ${ms[0]} ms, median ${median(ms)} ms, max ${ms[ms.length - 1]} ms` : "";
+      out.push(`    ${type}: ${t.runs} run(s), ${t.failed} failed${times}${[...t.errors].map((m) => `\n      error: ${m}`).join("")}`);
     }
     out.push(...warnings);
+    if (runs.length && listed < 2) {
+      listed++;
+      const session = basename(dir);
+      const lines = traced.filter((l) => l.session === session);
+      /** @type {Set<TraceLine>} */
+      const used = new Set();
+      runs.sort((a, b) => a.start - b.start);
+      out.push(`    the last ${Math.min(runs.length, 20)} runs (UTC, ms):`);
+      // Lined up in order, so each run gets the earliest trace line that fits; then the last 20.
+      const explained = runs.map((run) => explainRun(run, lines, used));
+      out.push(...explained.slice(-20).map((l) => `      ${l}`));
+    }
+  }
+  if (listed) {
+    out.push(
+      "  before: from Copilot's hook.start to kd-hook's first line; until created: the part before the",
+      "  process existed (Copilot starting it, and a check of the program before it runs), launch: from",
+      "  then to kd-hook's first line (loading, checks of the new process). kd-hook: its own time and",
+      "  steps (trace.go). after: from kd-hook's end to Copilot's hook.end.",
+    );
   }
   return out.join("\n");
 }
@@ -1625,7 +1881,7 @@ async function cmdDebugReport(args) {
   const section = (title, body) => parts.push(`\n===== ${title} =====\n${body.trimEnd() || "(nothing)"}\n`);
   const json = (/** @type {unknown} */ v) => JSON.stringify(v, null, 2);
 
-  say("Collecting... (doctor, the plugin, the agents' settings, the logs)");
+  say("Collecting... (doctor, the plugin, the agents' settings, the logs, 22 program starts)");
   const kdEndpoint = existsSync(KD_HOOK) ? quiet(KD_HOOK, ["endpoint"]) : "";
   parts.push(
     [
@@ -1706,8 +1962,12 @@ async function cmdDebugReport(args) {
 
   const trace = join(BASE, "logs", "kd-hook.log");
   const traced = [tail(`${trace}.1`, 300), tail(trace, 300)].filter(Boolean).join("\n").split("\n").slice(-300).join("\n");
-  section("kd-hook trace (newest last: agent, surface, mode, event, session, tool, harness, the bridge's answer, time)", traced || "no trace yet (kd-hook 0.15.1 or later writes it)");
-  section("Copilot's own record of its hooks (runtime sessions: runs, failures, times; no prompts)", copilotHookRecord(copilotHome));
+  section(
+    "kd-hook trace (newest last: when it was done, agent, surface, mode, event, session, tool, harness, the bridge's answer, kd-hook's time and its steps)",
+    traced || "no trace yet (kd-hook 0.15.1 or later writes it)",
+  );
+  section("Copilot's own record of its hooks (runtime sessions: runs, failures, times, lined up with the trace; no prompts)", copilotHookRecord(copilotHome, traced));
+  section("Process starts (each a new process, waited for; a gap between the two lines: kd-hook is checked at every start)", processStarts());
   section("VS Code's log lines about hooks and harnesses", vscodeHookLog());
 
   /** @type {Record<string, number>} */
@@ -1739,7 +1999,12 @@ async function cmdDebugReport(args) {
     .flatMap((f) => readText(f).split(/\r?\n/))
     .filter((l) => l.includes(PLUGIN_UUID) || /ki-deck/i.test(l));
   section("Stream Deck's log (lines about this plugin)", sdLines.slice(-100).join("\n"));
-  for (const t of companionTraces().slice(0, 3)) section(`Companion trace ${basename(t.file)}`, tail(t.file, 60));
+  for (const t of companionTraces().slice(0, 3)) {
+    // The last 2 MB: a trace of companion 0.11.0 or older can be far larger, nearly all hub messages.
+    const { lines, dropped } = companionTraceLines(textTail(t.file, 2 << 20), 60);
+    const note = dropped ? `\n(${dropped} line(s) left out: hub messages of a companion before 0.11.1, which hold chats, commands and files)` : "";
+    section(`Companion trace ${basename(t.file)} (the companion's own events only)`, `${lines.join("\n")}${note}`);
+  }
   for (const log of newestFiles(join(BASE, "logs"), /^(install|setup)-.*\.log$/).slice(0, 3)) section(`Installer ${basename(log)}`, tail(log, 250));
   section("config.json (push credentials removed)", existsSync(join(BASE, "config.json")) ? redactConfig(readText(join(BASE, "config.json"))) : "none");
 
@@ -1766,6 +2031,7 @@ async function cmdDebugReport(args) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `ki-deck-debug-${stamp()}.txt`);
   writeFileSync(file, redactReport(parts.join("\n"), HOME), { mode: 0o600 });
+  keepNewestFiles(dir, /^ki-deck-debug-\d{8}-\d{6}\.txt$/, DEBUG_REPORTS_KEPT);
   say(`\nWritten: ${file}`);
   say("It holds folder and workspace names, session IDs and logs; no prompts, commands, code or credentials.");
   say("Look it over, then send it to whoever helps you.");

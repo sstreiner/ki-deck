@@ -1,10 +1,12 @@
 // Append-only event log, one JSON object per line and one file per day:
 // ~/.ki-deck/data/events-YYYY-MM-DD.jsonl (mode 0600). Tool inputs are stored as a
-// hash; the redacted summary is added only with ledger.storeRaw.
+// hash; the redacted summary is added only with ledger.storeRaw. The first line of each day
+// (and the first after a start) removes the days the report can no longer read (retention.ts).
 
 import { appendFile, mkdir } from "node:fs/promises";
 import type { Approval, Decision } from "./approvals";
 import type { Logger } from "./logger";
+import { LEDGER_DAYS, pruneLedger } from "./retention";
 import type { Agent, HookMeta, Session, ToolCall } from "./sessions";
 import { ledgerFile } from "./today";
 
@@ -29,6 +31,8 @@ export interface LedgerEntry {
 
 export class Ledger {
   private warned = false;
+  /** The day's file the old days were last removed for. */
+  private prunedFor?: string;
 
   constructor(
     private readonly dir: string,
@@ -90,7 +94,13 @@ export class Ledger {
     this.onEntry(entry, now);
     try {
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
-      await appendFile(ledgerFile(this.dir, now), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+      const file = ledgerFile(this.dir, now);
+      await appendFile(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+      if (file !== this.prunedFor) {
+        this.prunedFor = file;
+        const gone = await pruneLedger(this.dir, now);
+        if (gone.length) this.log.info(`ledger: removed ${gone.length} day(s) older than ${LEDGER_DAYS} days`);
+      }
     } catch (err) {
       if (!this.warned) this.log.warn(`ledger: cannot write to ${this.dir}: ${(err as Error).message}`);
       this.warned = true;

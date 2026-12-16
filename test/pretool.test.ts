@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Bridge, bridgePaths, LOCKDOWN_REASON } from "../src/bridge";
+import { CLAUDE_ASKS_ITSELF } from "../src/bridge/gates";
 import { silentLogger } from "../src/bridge/logger";
 import { GATE_COVERED } from "../src/bridge/tools";
 import { runHook, type HookResult } from "./support/kd-hook";
@@ -156,6 +157,11 @@ describe("the combined hook", () => {
 describe("kd-hook's tool lists", () => {
   /** Kiro tools kd-hook gates although Kiro's tags do not cover them (the old gate hooks let them run). */
   const KD_HOOK_ONLY = new Set(["smart_relocate", "semantic_rename"]);
+
+  it("agree with the bridge on the Claude Code questions only its panel answers", async () => {
+    const tools = JSON.parse((await runHook(home, ["_tools"], {})).stdout) as { claudeAsksItself: Record<string, boolean> };
+    expect(Object.keys(tools.claudeAsksItself).sort()).toEqual([...CLAUDE_ASKS_ITSELF].sort());
+  });
 
   it("agree with the bridge's list of gated Kiro tools", async () => {
     const r = await runHook(home, ["_tools"], {});

@@ -23,8 +23,13 @@ export interface Approval {
   summary: string; // one short line, for single keys
   detail: string; // the whole request, redacted, for the request banner
   createdAt: number;
-  /** Where it comes from: a gate hook (undefined), a native IDE prompt, or a deck session. */
-  source?: "companion" | "deck";
+  /**
+   * Where it comes from: a gate hook (undefined), Kiro's own IDE prompt (the companion), Claude
+   * Code's own prompt (its PermissionRequest hook), or a deck session.
+   */
+  source?: "companion" | "permission" | "deck";
+  /** The call it is about (sessions.ts toolKey), for a prompt answered in its app meanwhile. */
+  toolKey?: string;
   /** The agent of the session that asks; absent: Kiro (its companion and deck sessions are Kiro's). */
   agent?: Agent;
 }

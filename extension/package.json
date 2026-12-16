@@ -2,7 +2,7 @@
   "name": "ki-deck-companion",
   "displayName": "ki-deck",
   "description": "Lets ki-deck observe and control supported settings of Kiro IDE sessions from a Stream Deck, and in VS Code read GitHub Copilot's limits for it.",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "publisher": "sstreiner",
   "author": "sstreiner",
   "private": true,

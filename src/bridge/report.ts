@@ -284,6 +284,8 @@ const ANSWERED_BY: Record<string, string> = {
   lockdown: "Lockdown",
   "gate-off": "Gate turned off",
   shutdown: "Stream Deck closed",
+  "in-app": "In the agent's own prompt",
+  "session-gone": "The session ended",
 };
 
 /** Who answered: "mobile" -> "Stream Deck Mobile", "device-1" -> "Stream Deck (type 1)". */

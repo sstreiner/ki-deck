@@ -28,8 +28,6 @@ export interface HubEvents {
   /** An ask ended: answered in Kiro's dialog, by another client or by us, or the turn was cancelled. */
   resolved(resolved: AskResolved): void;
   sessions(changed: SessionStatus[]): void;
-  /** Every message, for the trace log. Never includes the token. */
-  message(direction: "in" | "out", message: Record<string, unknown>): void;
   closed(reason: string): void;
 }
 
@@ -135,7 +133,6 @@ export class HubClient {
         reject(new Error(`${method} timed out`));
       }, TIMEOUT_MS);
       this.pending.set(id, { resolve, reject, timer });
-      this.events.message("out", message);
       this.ws!.send(JSON.stringify(message));
     });
   }
@@ -148,7 +145,6 @@ export class HubClient {
       return;
     }
     if (typeof msg !== "object" || msg === null) return;
-    this.events.message("in", msg);
     if (typeof msg.method === "string") {
       if (msg.method === "session/request_permission") {
         const ask = parsePermissionAsk(msg.params);

@@ -427,7 +427,8 @@ export function tileModel(
   const state: DisplayState =
     (attention && fromAttention[attention.kind]) ?? (s.state === "done" && s.acknowledged ? "idle" : s.state);
   const tool = s.pending[s.pending.length - 1];
-  const toolText = tool ? (presentation ? tool.category : `${tool.category}: ${tool.summary}`) : "";
+  // Claude's own question: the key has 14 characters, so "asks:" leaves room for its label.
+  const toolText = tool ? (presentation ? tool.category : `${tool.category === "question" ? "asks" : tool.category}: ${tool.summary}`) : "";
 
   let detail = "";
   let timer = "";
@@ -692,12 +693,17 @@ export interface RequestView {
   /** Whose call it is (absent: Kiro) and where its session runs, for the mark. */
   agent?: Agent;
   surface?: Surface;
+  /**
+   * Claude's own question, which only its app takes the answer to: shown in the amber of
+   * "Needs you?", not the red of a call the deck answers, and says where to answer ("in Claude").
+   */
+  answerIn?: string;
 }
 
 const BANNER = { width: 13, rows: 6 }; // Menlo 16 on a 144 px key
 const SINGLE = { width: 14, rows: 4 }; // Menlo 15, below a header
 
-const CATEGORY_ICON: Record<string, IconName> = { shell: "terminal", write: "folder", mcp: "chip", review: "review" };
+const CATEGORY_ICON: Record<string, IconName> = { shell: "terminal", write: "folder", mcp: "chip", review: "review", plan: "review", question: "chat" };
 
 /**
  * One key of the request banner: the oldest waiting call spread over `parts` keys in a row.
@@ -706,13 +712,15 @@ const CATEGORY_ICON: Record<string, IconName> = { shell: "terminal", write: "fol
  * `marks`: more than one agent was seen, so the header carries the call's agent mark.
  */
 export function renderRequest(view: RequestView | undefined, part: number, parts: number, presentation: boolean, marks = false): string {
-  const fg = COLORS.white;
   if (!view) {
+    const fg = COLORS.white;
     return key(COLORS.dim, part === 0 ? icon("inbox", 72, 58, 34, fg, { opacity: 0.35 }) + text(72, 100, "No request", 16, fg, "middle", "normal", 0.5) : "");
   }
+  const bg = view.answerIn ? COLORS.amber : COLORS.red;
+  const fg = view.answerIn ? COLORS.ink : COLORS.white;
   const category = view.category.toUpperCase();
   const waited = `waiting ${formatDuration(view.waitedMs)}`;
-  const count = view.total > 1 ? `${view.position}/${view.total}` : "";
+  const count = view.answerIn ? `answer ${view.answerIn}` : view.total > 1 ? `${view.position}/${view.total}` : "";
   const body = presentation ? view.category : view.detail;
   const glyph = CATEGORY_ICON[view.category] ?? "hand";
   const mark = marks ? agentBadge(138, 3, { agent: view.agent ?? "kiro", surface: view.surface ?? "ide" }) : "";
@@ -720,21 +728,22 @@ export function renderRequest(view: RequestView | undefined, part: number, parts
   if (parts <= 1) {
     const lines = flow(body, SINGLE.width, SINGLE.rows, 1)[0] ?? [];
     return key(
-      COLORS.red,
+      bg,
       // The badge takes the count's corner (the count joins the waiting time) and leaves the
       // category no room for its icon: "UNKNOWN" next to it would run under the badge.
       // A long one ("UNKNOWN") runs a size smaller, so it clears the count too.
       (mark
         ? text(10, 26, category, category.length > 6 ? 14 : 15, fg, "start", "bold")
         : icon(glyph, 20, 20, 18, fg) + text(34, 26, category, category.length > 6 ? 14 : 16, fg, "start", "bold")) +
-        (mark || text(136, 26, count, 13, fg, "end", "normal", TEXT_OPACITY.footer)) +
+        // Where to answer a question takes the footer; the corner stays free for the badge.
+        (mark || (view.answerIn ? "" : text(136, 26, count, 13, fg, "end", "normal", TEXT_OPACITY.footer))) +
         lines.map((l, i) => mono(10, 54 + i * 20, l, 15, fg)).join("") +
-        text(72, 137, mark ? [waited, count].filter(Boolean).join(" · ") : waited, 13, fg, "middle", "normal", TEXT_OPACITY.footer),
+        text(72, 137, view.answerIn ? count : mark ? [waited, count].filter(Boolean).join(" · ") : waited, 13, fg, "middle", "normal", TEXT_OPACITY.footer),
     );
   }
   if (part === 0) {
     return key(
-      COLORS.red,
+      bg,
       mark +
         // With the badge in the top-right corner, the category's icon moves to the top-left one.
         (mark ? icon(glyph, 22, 17, 22, fg) : icon(glyph, 72, 32, 28, fg)) +
@@ -747,7 +756,7 @@ export function renderRequest(view: RequestView | undefined, part: number, parts
   const column = flow(body, BANNER.width, BANNER.rows, parts - 1)[part - 1] ?? [];
   // A short request leaves the last keys of the banner empty; they go quiet instead of red.
   if (column.length === 0) return key(COLORS.dim, "");
-  return key(shade(COLORS.red, -0.12), column.map((l, i) => mono(8, 26 + i * 21, l, 16, fg)).join(""));
+  return key(shade(bg, -0.12), column.map((l, i) => mono(8, 26 + i * 21, l, 16, fg)).join(""));
 }
 
 /**

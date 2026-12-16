@@ -160,7 +160,6 @@ function recorder(): { events: HubEvents; log: string[] } {
       ask: (a) => log.push(`ask:${a.toolCallId}`),
       resolved: (r) => log.push(`resolved:${r.toolCallId}`),
       sessions: (c) => log.push(`sessions:${c.map((s) => `${s.sessionId}=${s.status}`).join(",")}`),
-      message: () => undefined,
       closed: (reason) => log.push(`closed:${reason}`),
     },
   };

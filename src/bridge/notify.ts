@@ -47,12 +47,14 @@ export class Notifier {
    * once; the phone only if the call still waits after `approvalDelaySeconds` (push.ts).
    */
   async approvalWaiting(s: Session, approval: Approval): Promise<void> {
+    const plan = approval.category === "plan"; // Claude's plan, waiting for approval
     const what = this.config().presentationMode ? approval.category : `${approval.category}: ${approval.summary}`;
     this.pusher?.schedule(
-      { event: "approval", title: this.pushTitle(s), message: `Wants to run ${approval.category}. Approve on Stream Deck.`, urgent: true },
+      { event: "approval", title: this.pushTitle(s), message: plan ? "Has a plan for you to approve on Stream Deck." : `Wants to run ${approval.category}. Approve on Stream Deck.`, urgent: true },
       approvalKey(approval),
     );
-    await this.send(s, `Wants to run ${what}. Approve on Stream Deck.`, true);
+    const shown = plan ? (this.config().presentationMode ? "Has a plan for you." : `Has a plan for you: ${approval.summary}.`) : `Wants to run ${what}.`;
+    await this.send(s, `${shown} Approve on Stream Deck.`, true);
   }
 
   /** The approval was answered, handed to Kiro, or gone: its delayed push is dropped. */

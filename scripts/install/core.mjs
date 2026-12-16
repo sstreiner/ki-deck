@@ -62,10 +62,20 @@ export function windowsHookFile(json, base, home) {
 export const CLAUDE_PLUGIN = "ki-deck";
 
 /**
+ * How long Claude Code lets ki-deck's PermissionRequest hook run: 8 hours. Its prompt in VS Code
+ * stays open until someone answers, also while the Mac sleeps (Claude Code's clock counts the
+ * sleep), so the deck shows it as long; with the default 600 s it left the deck after ten minutes.
+ * kd-hook (permissionTimeout) and the bridge (PERMISSION_WAIT_MS) answer just before.
+ */
+export const PERMISSION_HOOK_SECONDS = 8 * 3600;
+
+/**
  * The plugin's hooks/hooks.json. kd-hook is started directly with its arguments (`command` plus
  * `args`, no shell): Claude Code would otherwise run hooks through sh, Git Bash or PowerShell,
  * each quoting differently. Claude Code runs all matching hooks of an event at once, so one
- * combined PreToolUse hook reports and gates (CLAUDE_CODE.md section 11).
+ * combined PreToolUse hook reports and gates (CLAUDE_CODE.md section 11). PermissionRequest runs
+ * when Claude Code is about to show its own prompt: the deck shows it too, as it does Kiro's
+ * (kd-hook `permission`), for as long as the prompt may stay open (PERMISSION_HOOK_SECONDS).
  * @param {string} kdHook absolute path of kd-hook
  */
 export function claudeHooks(kdHook) {
@@ -77,6 +87,7 @@ export function claudeHooks(kdHook) {
       SessionStart: observe(false),
       UserPromptSubmit: observe(false),
       PreToolUse: [{ matcher: "*", hooks: [hook("pretool", 600)] }],
+      PermissionRequest: [{ matcher: "*", hooks: [hook("permission", PERMISSION_HOOK_SECONDS)] }],
       PostToolUse: observe(true),
       PostToolUseFailure: observe(true),
       Stop: observe(false),
@@ -435,18 +446,21 @@ export function prunableBackups(names, keep = BACKUPS_KEPT) {
 
 /**
  * The traces companions wrote for Kiro windows that are closed now (run/companion-<pid>.jsonl,
- * one per window, which nothing else removes), except the newest: `ki-deck doctor` reads it for
- * "companion observed Kiro".
+ * one per window, and from companion 0.11.1 its older part `.jsonl.1`), except the newest window's:
+ * `ki-deck doctor` reads it for "companion observed Kiro". A companion that starts removes them
+ * too (src/companion/trace.ts); this covers the time no Kiro window opens.
  * @param {string} runDir
  * @param {(pid: number) => boolean} isAlive
  */
 export function closedWindowTraces(runDir, isAlive) {
   const traces = (existsSync(runDir) ? readdirSync(runDir) : [])
-    .map((name) => ({ name, pid: Number(/^companion-(\d+)\.jsonl$/.exec(name)?.[1] ?? 0) }))
-    .filter((t) => t.pid > 1)
+    .map((name) => ({ name, pid: Number(/^companion-(\d+)\.jsonl(?:\.1)?$/.exec(name)?.[1] ?? 0) }))
+    .filter((t) => t.pid > 1);
+  const newest = traces
+    .filter((t) => !t.name.endsWith(".1"))
     .map((t) => ({ ...t, mtime: statSync(join(runDir, t.name)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime);
-  return traces.slice(1).filter((t) => !isAlive(t.pid)).map((t) => t.name);
+    .sort((a, b) => b.mtime - a.mtime)[0]?.pid;
+  return traces.filter((t) => t.pid !== newest && !isAlive(t.pid)).map((t) => t.name);
 }
 
 /** Bytes in a file or folder, links not followed. @param {string} path @returns {number} */

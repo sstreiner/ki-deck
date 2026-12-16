@@ -161,9 +161,13 @@ The glyphs are ki-deck's own drawings. To use other ones, point `agentIcons` in 
 
 ## 4. Approving and denying
 
-Approvals reach the deck three ways, and all three use the same keys:
+Approvals reach the deck four ways, and all of them use the same keys:
 
 - **Kiro's own prompt in the IDE**, through the companion extension: nothing to set up beyond the install.
+- **Claude Code's own prompt**, in VS Code, in Kiro's Claude Code panel or in a terminal, through ki-deck's Claude Code hooks: the deck shows the same question as Claude Code, and you answer on either. Nothing to set up beyond the install; in a Claude Code session that was open during it, run `/reload-plugins`. In auto mode Claude Code rarely asks, so there is rarely anything to answer.
+- **Claude's plan** in plan mode: the keys show its heading, the banner its steps. **Allow** approves it, **Deny** sends Claude back to planning, **Deny with a reason** tells it why. Claude then goes on in the session's current mode (its own plan dialog also lets you pick another).
+
+When Claude asks you to pick an option (its multiple choice), the deck cannot answer: the session shows **Needs you?** with what it asks ("asks: Framework"), the banner shows the questions and options in amber with where to answer, and a press brings the window forward.
 - **Gated calls**: turn on a gate (section 5) and shell, write or MCP calls in every session wait for the deck.
 - **Deck sessions** in Supervised mode (section 6).
 
@@ -301,6 +305,8 @@ When something does not work and the table below does not help, run `ki-deck deb
 | No sessions appear | `ki-deck doctor`; open a *new* chat (hooks load when a session starts; in an open Claude Code session run `/reload-plugins`). Still nothing: run `ki-deck debug-report` and send the file it writes |
 | The Windows setup or the macOS package finished, but nothing works | `ki-deck debug-report`: it includes the install log, which says what the setup found and did |
 | Claude Code or Copilot came after ki-deck | The Inbox key offers "Update": it adds their hooks |
+| Claude Code asks in VS Code, but the deck shows nothing | That session loaded ki-deck's hooks before the update that brought its own prompts to the deck: run `/reload-plugins` in it, or start a new session. Claude's multiple choice (pick an option) is answered in Claude Code only; the deck marks the session "Needs you?" and shows the question in the banner |
+| The deck still shows a Claude Code request you answered in VS Code | After a No in VS Code it stays until the turn ends or your next prompt. Press Decide in Claude Code to clear it |
 | A chat's Session key shows up only while Kiro asks for approval, and disappears after each answer | Kiro runs no hooks in that window. Since Kiro 1.6.8 this happens when you trusted the folder after its window opened (the trust question on a first open). Reload the window (Command Palette, "Developer: Reload Window"); companion 0.7.0 offers this itself. `ki-deck doctor` names the folder |
 | Kiro's own approval prompt does not show on the deck, a press does not open the chat, or no CTX shows | That window still runs an older companion extension: reload it (Command Palette, "Developer: Reload Window"). `ki-deck doctor` lists such windows and counts the ones linked to the bridge, and from companion 0.3.0 on each window offers the reload itself after an update. A chat idle since the window loaded shows CTX after its next turn or a press on its key |
 | A kiro-cli session does not appear | `kiro-cli settings chat.agentEngine v3`, then start a new chat |

@@ -18,6 +18,7 @@ import { dirname, join, sep } from "node:path";
 import { compareVersions, parseVersion } from "../companion/update";
 import { desktopOS, dialogFailed, notification, parseAnswer, question, type DesktopOS } from "./desktop";
 import type { Logger } from "./logger";
+import { keepNewest, SETUP_LOG, SETUP_LOGS_KEPT } from "./retention";
 import type { Executables, RunResult } from "./system";
 
 export type SetupNeed = "none" | "install" | "update";
@@ -315,6 +316,7 @@ export class Setup extends EventEmitter<{ changed: []; packageInstalled: [] }> {
       const result = await exec(this.options.node ?? process.execPath, [this.installer, "--yes"], INSTALL_TIMEOUT_MS, this.options.env);
       await mkdir(join(this.options.base, "logs"), { recursive: true, mode: 0o700 });
       await writeFile(logFile, `${result.stdout}\n${result.stderr}`, { mode: 0o600 }).catch(() => undefined);
+      await keepNewest(join(this.options.base, "logs"), SETUP_LOG, SETUP_LOGS_KEPT);
       if (result.ok) {
         this.options.log.info(`setup: done (${logFile})`);
         // The installer prints the PATH line when the command may not be on the user's PATH.
