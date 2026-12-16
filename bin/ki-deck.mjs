@@ -1624,7 +1624,7 @@ const COPILOT_HOOK_EVENTS = /** @type {Record<string, string>} */ ({
 /**
  * @typedef {{ end: number, agent: string, event: string, session: string, total: number, launch?: number, steps: Array<[string, number]> }} TraceLine
  * `end`: when kd-hook was done; `total`: its time from its first line; `launch`: from the
- * process's creation to that line (kd-hook after 0.15.1, Windows and macOS); the steps in order.
+ * process's creation to that line (kd-hook 0.16.0 and later, Windows and macOS); the steps in order.
  */
 
 /**

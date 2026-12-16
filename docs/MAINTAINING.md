@@ -29,8 +29,8 @@ Written 2026-12-10 against plugin 0.14.0 and companion 0.9.0; it replaces `BREAK
 | Go | toolchain go1.27.5 (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`), `golang.org/x/sys` v0.51.0 | build machine | `go version -m ~/.ki-deck/bin/kd-hook` |
 | Node | 24 for the plugin (Stream Deck's), 26.14 on the build Mac, CI 24 | | `node --version`; `ls ~/Library/Application\ Support/com.elgato.StreamDeck/NodeJS/` |
 | NSIS | makensis 3.13 | build machine | `makensis -VERSION` |
-| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.15.0 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
-| Claude Code | CLI 2.1.346, VS Code and Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
+| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.16.0; a colleague's Windows 11 with 1.151.0 and 0.15.1 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
+| Claude Code | CLI 2.1.350 (live tests of 0.16.0 on 2.1.349), VS Code extension 2.1.348, Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
 | GitHub CLI (Copilot's quota) | gh 2.106.1 | macOS | `gh --version` |
 
 **First ten minutes of a repair.**
@@ -488,7 +488,9 @@ The companion has its own version (`extension/package.json` and `VERSION` in `ex
 
 Newest first. One entry per update: what was installed, what broke or changed, what ki-deck changed, what was not checked.
 
-### 2026-12-16: a colleague's debug report on 0.15.1 (Windows 11 Enterprise), what ~/.ki-deck keeps, Claude Code's own prompts
+### 2026-12-16: plugin 0.16.0 beta (companion 0.11.1): a colleague's debug report on 0.15.1 (Windows 11 Enterprise), what ~/.ki-deck keeps, Claude Code's own prompts
+
+**Released** as a GitHub pre-release (0.14.0 stays "Latest"), for the colleague's Windows test of the hook timing.
 
 **Installed (his PC):** Windows 11 Enterprise 26200, Stream Deck 8.0.0 with Node 24.22.1, VS Code 1.151.0 with Copilot (runtime harness), companion 0.11.0 in VS Code; no Kiro IDE, no kiro-cli, no Claude Code.
 
@@ -508,9 +510,10 @@ Newest first. One entry per update: what was installed, what broke or changed, w
 - The terminal: a throwaway project hook (`PermissionRequest` with `sleep 20`) in Terminal with Claude Code 2.1.349 in `--permission-mode default`: the prompt showed at once while the hook ran, as in the VS Code panel. So the terminal's prompts are held for the deck too. A first try showed no prompt at all: that session ran in auto mode (`permissionMode: auto` in its transcript, apparently the account's default; `autoDefaultNoticeOnAccount` in `~/.claude.json`), whose own check approved `touch` and `curl`, so no `PermissionRequest` ran.
 - Answered from the deck in the terminal (`--permission-mode default`) on the maintainer's Mac: works.
 - Claude's own questions, chosen by the maintainer from four options (only "Needs you?"; plus what it asks; plan approval on the deck; picking options on new keys): the second and third. `ExitPlanMode` is held as category `plan`; Allow returns `behavior: allow` with the tool's input (the plan Claude Code put in) as `updatedInput`, which its hooks reference requires for this tool; Deny returns a message that sends Claude back to planning, with a deny-with-reason key's text as feedback. `AskUserQuestion` stays unheld; it counts as asking from its PreToolUse, its Session key shows its first question's label, and the request banner shows all its questions and options in amber while no approval waits (`waitingQuestion`), until the call ends or the session is pressed. A plan approved from the deck goes on in the session's current mode; Claude Code's own dialog also offers to switch to accepting edits, which the deck cannot.
-- Open: whether the terminal's prompt goes away by itself when the deck answers, a Deny in Claude Code (no PostToolUse; the deck lets go at Stop or the next prompt, or a press on Decide in Claude Code clears it), and a plan approved and one sent back from the deck in a live session (tested only against the documented format).
+- Live tests before the release (Claude Code 2.1.349, Terminal and VS Code 1.150.0, the maintainer's MK.2), followed in kd-hook's trace, the ledger and the plugin log: Allow and Deny on the deck in both (the terminal's prompt closes by itself); a No in the terminal ends the hook, so the request leaves the deck within the second (`cancelled`); a plan approved from the deck in both (Claude leaves plan mode and goes on; VS Code then accepts edits), and one sent back with "Keep the change minimal" (Claude revised it within 4 s and asked again); a multiple-choice question in both ("Needs you?", the amber banner in the Reasons folder, cleared after the answer). Found and fixed: the plan key read "plan: plan: …" (Claude titles plans "Plan: …"), and the question key "question: Nam…" (now "asks: …"). In a full-screen terminal at least 110 columns wide, Claude Code's plan sidebar (2.1.346 and later) takes Shift+Tab's plan mode, and a plan from the sidebar calls no `ExitPlanMode`: start with `claude --permission-mode plan`.
+- Open: a No in the VS Code panel (no PostToolUse; the deck lets go at Stop or the next prompt, or a press on Decide in Claude Code clears it).
 
-**Ran here (macOS):** `tsc`, vitest (with an end-to-end test of `kd-hook permission` against a running bridge: allow, deny with a reason, answered in VS Code, handed, gate off, lockdown, terminal), `go test` (also `-tags kdtest`), `go vet` for Windows, Linux and macOS, the build of every kd-hook target, the companion `.vsix`, `validate`, `debug-report` against a throwaway home, a real 400 ms block caught by the stall timer. **Not checked:** `GetProcessTimes` on Windows (compiled and vetted only), the new trace and report on his PC, companion 0.11.1 in a Kiro window, `PermissionRequest` in a real Claude Code session (see Open above).
+**Ran here (macOS):** `tsc`, vitest (529 tests, with an end-to-end test of `kd-hook permission` against a running bridge: allow, deny with a reason, answered in Claude Code, handed, gate off, lockdown, terminal, plans, questions), `go test` (also `-tags kdtest`), `go vet` for Windows, Linux and macOS, the build of every kd-hook target, the companion `.vsix`, `validate`, `debug-report` against a throwaway home, a real 400 ms block caught by the stall timer, and the live tests above. **Not checked:** `GetProcessTimes` on Windows (compiled and vetted only), the new trace and report on the colleague's PC, companion 0.11.1 in a Kiro window, Claude Code on Windows.
 
 ### 2026-12-15: 0.15.0 tried on Windows (fixes for 0.15.1)
 
