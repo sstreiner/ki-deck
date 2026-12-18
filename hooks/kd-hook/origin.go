@@ -137,7 +137,9 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 		case "claude-vscode", "claude-desktop":
 			o.surface = "ide"
 		}
-		o.unattended = getenv("CLAUDE_CODE_CHILD_SESSION") != "" || claudeAbove(o.ancestors, procs)
+		// Not CLAUDE_CODE_CHILD_SESSION: Claude Code sets it for every hook command too, kd-hook
+		// included (its env-vars reference), so it would mark every session unattended (0.16.1).
+		o.unattended = claudeAbove(o.ancestors, procs)
 	case agentCopilot:
 		o.project = getenv("COPILOT_PROJECT_DIR")
 		if harness == "copilot-runtime" {
@@ -158,8 +160,8 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 }
 
 // claudeAbove: a Claude Code process runs above the harness, so a tool of that session started
-// this one (Claude Code also says so in CLAUDE_CODE_CHILD_SESSION, which is not documented). A
-// `claude` in a terminal, also VS Code's, has a shell and the terminal above it, never Claude Code.
+// this one. A `claude` in a terminal, also VS Code's, has a shell and the terminal above it, never
+// Claude Code. (Claude Code's CLAUDE_CODE_CHILD_SESSION cannot tell: it is set for hooks too.)
 func claudeAbove(ancestors []int, procs procTable) bool {
 	for _, pid := range ancestors[min(1, len(ancestors)):] {
 		if p, ok := procs.lookup(pid); ok && exeName(p.exe) == "claude" {

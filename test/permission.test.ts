@@ -25,14 +25,19 @@ const bridge = new Bridge({
   run: async () => ({ ok: true, stdout: "", stderr: "" }),
 });
 
-const VSCODE = { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" };
+/** What Claude Code gives every hook command, kd-hook included (its env-vars reference). */
+const HOOK_ENV = { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1" };
+const VSCODE = { ...HOOK_ENV, CLAUDE_CODE_ENTRYPOINT: "claude-vscode" };
+const TERMINAL = HOOK_ENV;
 let n = 0;
 const bash = (session: string, command = `make #${n++}`) => ({ session_id: session, cwd: "/Users/me/shop", tool_name: "Bash", tool_input: { command } });
-const pretool = (event: object, env: Record<string, string> = VSCODE): Promise<HookResult> =>
-  runHook(home, ["pretool", "--agent", "claude"], { hook_event_name: "PreToolUse", ...event }, env);
-const permission = (event: object, env: Record<string, string> = VSCODE): Promise<HookResult> =>
-  runHook(home, ["permission", "--agent", "claude"], { hook_event_name: "PermissionRequest", ...event }, env);
-const observe = (event: object, env: Record<string, string> = VSCODE): Promise<HookResult> => runHook(home, ["observe", "--agent", "claude"], event, env);
+type Options = Parameters<typeof runHook>[4];
+const pretool = (event: object, env: Record<string, string> = VSCODE, options?: Options): Promise<HookResult> =>
+  runHook(home, ["pretool", "--agent", "claude"], { hook_event_name: "PreToolUse", ...event }, env, options);
+const permission = (event: object, env: Record<string, string> = VSCODE, options?: Options): Promise<HookResult> =>
+  runHook(home, ["permission", "--agent", "claude"], { hook_event_name: "PermissionRequest", ...event }, env, options);
+const observe = (event: object, env: Record<string, string> = VSCODE, options?: Options): Promise<HookResult> =>
+  runHook(home, ["observe", "--agent", "claude"], event, env, options);
 const verdict = (r: HookResult) =>
   JSON.parse(r.stdout).hookSpecificOutput as { hookEventName: string; decision: { behavior: string; message?: string; updatedInput?: unknown } };
 const waitingFor = (session: string) => waitFor(() => bridge.approvals.forSession(session)[0]);
@@ -259,23 +264,37 @@ describe("Claude Code's own prompt from its VS Code panel", () => {
 // 2026-12-18: an eval script run by Claude Code in VS Code started `claude -p` runs, which showed
 // as "repo" sessions that need you, held their prompts, and opened a new VS Code window on a press.
 describe("Claude Code started by another Claude Code session", () => {
-  const CHILD = { CLAUDE_CODE_ENTRYPOINT: "claude-vscode", CLAUDE_CODE_CHILD_SESSION: "1" };
+  // The eval run's process tree: kd-hook's parent (any PID the fixture does not list) is that
+  // `claude -p`, below the script, below the panel's `claude`.
+  const nested = {
+    procs: {
+      "*": { ppid: 7001, exe: "claude" },
+      "7001": { ppid: 7000, exe: "/opt/homebrew/bin/python3" },
+      "7000": { ppid: 1, exe: "/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-darwin-arm64/resources/native-binary/claude" },
+    },
+  };
 
   it("is neither on the deck nor held, but gates and lockdown still decide its calls", async () => {
     const call = bash("u-1", "systemctl restart flexlm_saltd");
-    await observe({ hook_event_name: "SessionStart", session_id: "u-1" }, CHILD);
-    await pretool(call, CHILD);
-    expect(await permission(call, CHILD)).toEqual({ code: 0, stdout: "", stderr: "" });
+    await observe({ hook_event_name: "SessionStart", session_id: "u-1" }, VSCODE, nested);
+    await pretool(call, VSCODE, nested);
+    expect(await permission(call, VSCODE, nested)).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(bridge.registry.get("u-1")).toBeUndefined();
     expect(bridge.approvals.pending()).toEqual([]);
 
     await bridge.setGate("shell", true);
-    const gated = pretool(call, CHILD);
+    const gated = pretool(call, VSCODE, nested);
     bridge.decide((await waitingFor("u-1")).id, "deny", { by: "device-0" });
     expect(JSON.parse((await gated).stdout).hookSpecificOutput.permissionDecision).toBe("deny");
     await bridge.setGate("shell", false);
     await bridge.setLockdown(true);
-    expect(JSON.parse((await pretool(call, CHILD)).stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(JSON.parse((await pretool(call, VSCODE, nested)).stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  // 0.16.1 took CLAUDE_CODE_CHILD_SESSION for the sign, which Claude Code sets for every hook.
+  it("does not take a session for nested by the variables Claude Code gives every hook", async () => {
+    await observe({ hook_event_name: "SessionStart", session_id: "u-2" }, VSCODE);
+    expect(bridge.registry.get("u-2")).toMatchObject({ agent: "claude", surface: "ide" });
   });
 });
 
@@ -283,8 +302,8 @@ describe("Claude Code started by another Claude Code session", () => {
 describe("Claude Code's own prompt from the terminal", () => {
   it("shows on the deck as from VS Code, and Allow or Deny there answers it", async () => {
     const call = bash("t-1");
-    await pretool(call, {});
-    const answer = permission(call, {});
+    await pretool(call, TERMINAL);
+    const answer = permission(call, TERMINAL);
     const approval = await waitingFor("t-1");
     expect(approval).toMatchObject({ source: "permission", agent: "claude", category: "shell" });
     expect(bridge.approvalSurface(approval)).toBe("cli");
@@ -292,24 +311,24 @@ describe("Claude Code's own prompt from the terminal", () => {
     expect(verdict(await answer).decision.behavior).toBe("allow");
 
     const denied = bash("t-1");
-    await pretool(denied, {});
-    const refusal = permission(denied, {});
+    await pretool(denied, TERMINAL);
+    const refusal = permission(denied, TERMINAL);
     bridge.decide((await waitingFor("t-1")).id, "deny", { by: "device-0" });
     expect(verdict(await refusal).decision.behavior).toBe("deny");
   });
 
   it("leaves the deck when it was answered in the terminal, and leaves Claude's own questions to it", async () => {
     const call = bash("t-2");
-    await pretool(call, {});
-    const answer = permission(call, {});
+    await pretool(call, TERMINAL);
+    const answer = permission(call, TERMINAL);
     await waitingFor("t-2");
-    await observe({ hook_event_name: "PostToolUse", ...call, tool_response: {} }, {});
+    await observe({ hook_event_name: "PostToolUse", ...call, tool_response: {} }, TERMINAL);
     expect((await answer).stdout).toBe("");
     expect(bridge.approvals.forSession("t-2")).toEqual([]);
 
     const question = { session_id: "t-2", cwd: "/Users/me/shop", tool_name: "AskUserQuestion", tool_input: { questions: [] } };
-    await pretool(question, {});
-    expect(await permission(question, {})).toEqual({ code: 0, stdout: "", stderr: "" });
+    await pretool(question, TERMINAL);
+    expect(await permission(question, TERMINAL)).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(bridge.attention(bridge.registry.get("t-2")!)?.kind).toBe("may-need-you"); // without the 10 s wait
   });
 });

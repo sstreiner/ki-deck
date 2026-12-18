@@ -125,10 +125,16 @@ func TestClaudeStartedByClaudeIsUnattended(t *testing.T) {
 	if o := resolveAgentOrigin("darwin", agentClaude, env(vscode), 49408, procs); o.unattended {
 		t.Errorf("the panel itself: %+v", o)
 	}
-	// Claude Code's own marker, also where the process list cannot be read.
-	child := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_CHILD_SESSION": "1"}
-	if o := resolveAgentOrigin("windows", agentClaude, env(child), 4242, table{}); !o.unattended {
-		t.Errorf("child marker: %+v", o)
+	// Claude Code sets CLAUDE_CODE_CHILD_SESSION for every hook command, kd-hook included: the panel
+	// running kd-hook is still the panel (0.16.1 took it for a child and showed no Claude session).
+	hook := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_CHILD_SESSION": "1", "CLAUDECODE": "1"}
+	if o := resolveAgentOrigin("darwin", agentClaude, env(hook), 49408, procs); o.unattended {
+		t.Errorf("the panel, with the variables Claude Code gives its hooks: %+v", o)
+	}
+	// On Windows the same, by the process list.
+	win := table{300: {ppid: 200, exe: `C:\Users\me\.local\bin\claude.exe`}, 200: {ppid: 100, exe: "python.exe"}, 100: {ppid: 1, exe: `C:\Users\me\.vscode\extensions\anthropic.claude-code\resources\native-binary\claude.exe`}}
+	if o := resolveAgentOrigin("windows", agentClaude, env(hook), 300, win); !o.unattended {
+		t.Errorf("windows eval run: %+v", o)
 	}
 	// `claude` in a terminal, VS Code's included: a shell above it, never Claude Code.
 	terminal := table{700: {ppid: 600, tty: "ttys004", exe: "/Users/me/.local/bin/claude"}, 600: {ppid: 500, tty: "ttys004", exe: "-zsh"}, 500: {ppid: 1, exe: "Code Helper"}}

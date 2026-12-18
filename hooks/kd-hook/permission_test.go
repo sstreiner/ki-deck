@@ -184,7 +184,7 @@ func TestPermissionOfAnUnattendedSessionIsNotHeld(t *testing.T) {
 		stdout: &stdout,
 		stderr: &bytes.Buffer{},
 		ppid:   4242,
-		procs:  table{4242: {ppid: 1, exe: "claude"}},
+		procs:  table{4242: {ppid: 4100, exe: "claude"}, 4100: {ppid: 4000, exe: "/usr/bin/python3"}, 4000: {ppid: 1, exe: "/Users/me/.local/bin/claude"}},
 		dial:   stub.dial,
 	}
 	if code := run(s); code != 0 || stdout.Len() != 0 || stub.dials != 0 {
