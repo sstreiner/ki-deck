@@ -256,6 +256,29 @@ describe("Claude Code's own prompt from its VS Code panel", () => {
   });
 });
 
+// 2026-12-18: an eval script run by Claude Code in VS Code started `claude -p` runs, which showed
+// as "repo" sessions that need you, held their prompts, and opened a new VS Code window on a press.
+describe("Claude Code started by another Claude Code session", () => {
+  const CHILD = { CLAUDE_CODE_ENTRYPOINT: "claude-vscode", CLAUDE_CODE_CHILD_SESSION: "1" };
+
+  it("is neither on the deck nor held, but gates and lockdown still decide its calls", async () => {
+    const call = bash("u-1", "systemctl restart flexlm_saltd");
+    await observe({ hook_event_name: "SessionStart", session_id: "u-1" }, CHILD);
+    await pretool(call, CHILD);
+    expect(await permission(call, CHILD)).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(bridge.registry.get("u-1")).toBeUndefined();
+    expect(bridge.approvals.pending()).toEqual([]);
+
+    await bridge.setGate("shell", true);
+    const gated = pretool(call, CHILD);
+    bridge.decide((await waitingFor("u-1")).id, "deny", { by: "device-0" });
+    expect(JSON.parse((await gated).stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    await bridge.setGate("shell", false);
+    await bridge.setLockdown(true);
+    expect(JSON.parse((await pretool(call, CHILD)).stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
 // 2026-12-16: the terminal (Claude Code 2.1.349) showed its prompt at once while a 20 s hook ran.
 describe("Claude Code's own prompt from the terminal", () => {
   it("shows on the deck as from VS Code, and Allow or Deny there answers it", async () => {

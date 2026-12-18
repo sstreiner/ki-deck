@@ -38,6 +38,10 @@ type origin struct {
 	// The folder the agent's window or session opened (CLAUDE_PROJECT_DIR, COPILOT_PROJECT_DIR).
 	// Unlike the event's cwd it does not follow `cd`, so focus can raise the window that has it.
 	project string
+	// Nobody sits at this session: Claude Code started by another Claude Code session's tool (an
+	// eval script's `claude -p`, seen 2026-12-18). It has no window to show and no one to answer
+	// its prompts, so it is not reported; gates and lockdown still decide its calls.
+	unattended bool
 }
 
 // resolveOrigin finds the agent harness and its terminal from the hook's parent.
@@ -133,6 +137,7 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 		case "claude-vscode", "claude-desktop":
 			o.surface = "ide"
 		}
+		o.unattended = getenv("CLAUDE_CODE_CHILD_SESSION") != "" || claudeAbove(o.ancestors, procs)
 	case agentCopilot:
 		o.project = getenv("COPILOT_PROJECT_DIR")
 		if harness == "copilot-runtime" {
@@ -150,6 +155,18 @@ func resolveAgentOrigin(goos, agent string, getenv func(string) string, ppid int
 		}
 	}
 	return o
+}
+
+// claudeAbove: a Claude Code process runs above the harness, so a tool of that session started
+// this one (Claude Code also says so in CLAUDE_CODE_CHILD_SESSION, which is not documented). A
+// `claude` in a terminal, also VS Code's, has a shell and the terminal above it, never Claude Code.
+func claudeAbove(ancestors []int, procs procTable) bool {
+	for _, pid := range ancestors[min(1, len(ancestors)):] {
+		if p, ok := procs.lookup(pid); ok && exeName(p.exe) == "claude" {
+			return true
+		}
+	}
+	return false
 }
 
 func (o origin) headers(getenv func(string) string) [][2]string {

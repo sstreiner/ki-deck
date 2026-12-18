@@ -170,6 +170,28 @@ func TestPermissionNeverHoldsClaudesOwnQuestions(t *testing.T) {
 	}
 }
 
+// A `claude -p` that another Claude Code session started: nobody can answer it, so the deck must
+// not hold it (Claude Code then denies it by itself), and it is not reported.
+func TestPermissionOfAnUnattendedSessionIsNotHeld(t *testing.T) {
+	stub := &bridgeStub{status: 200}
+	var stdout bytes.Buffer
+	s := &sys{
+		args:   []string{"permission", "--agent", "claude"},
+		getenv: env(map[string]string{"KI_DECK_HOME": home(t, ""), "CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_CHILD_SESSION": "1"}),
+		home:   t.TempDir(),
+		goos:   "darwin",
+		stdin:  strings.NewReader(`{"hook_event_name":"PermissionRequest","session_id":"c9","tool_name":"Bash","tool_input":{"command":"systemctl restart saltd"}}`),
+		stdout: &stdout,
+		stderr: &bytes.Buffer{},
+		ppid:   4242,
+		procs:  table{4242: {ppid: 1, exe: "claude"}},
+		dial:   stub.dial,
+	}
+	if code := run(s); code != 0 || stdout.Len() != 0 || stub.dials != 0 {
+		t.Errorf("code %d, stdout %q, dials %d", code, stdout.String(), stub.dials)
+	}
+}
+
 func TestLockdownDeniesAPermissionWithoutTheBridge(t *testing.T) {
 	base := home(t, "")
 	os.WriteFile(filepath.Join(base, "lockdown"), nil, 0o600)

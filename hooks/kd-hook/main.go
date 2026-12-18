@@ -208,6 +208,10 @@ func run(s *sys) int {
 	if mode == "observe" && isProbe(s) {
 		return 0 // ki-deck's own usage check: no session for the deck
 	}
+	if mode == "observe" && o.unattended {
+		s.trace(base, agent, o, mode, event, "unattended: started by another Claude Code session, not reported")
+		return 0
+	}
 	headers := o.headers(s.getenv)
 	headers = append([][2]string{{"X-KD-Mode", mode}, {"X-KD-Category", category}, {"X-KD-Agent", agent}}, headers...)
 	endpoint := endpointFor(base, s.goos)
@@ -269,7 +273,9 @@ func pretool(s *sys, agent, base string) int {
 	headers := append([][2]string{{"X-KD-Mode", "pretool"}, {"X-KD-Category", sent}, {"X-KD-Agent", agent}}, o.headers(s.getenv)...)
 	endpoint := endpointFor(base, s.goos)
 	if !held {
-		if !isProbe(s) {
+		if o.unattended {
+			s.trace(base, agent, o, "pretool", event, "unattended: started by another Claude Code session, not reported")
+		} else if !isProbe(s) {
 			s.markSeen(base, agent, o)
 			status, _, why := post(s, endpoint, headers, event, observeTimeout)
 			s.trace(base, agent, o, "pretool", event, outcome(status, why))
@@ -311,6 +317,11 @@ func permission(s *sys, agent, base string) int {
 	if category != catPass && exists(filepath.Join(base, "lockdown")) {
 		s.trace(base, agent, o, "permission", event, "denied: lockdown")
 		return answerPermission(s.stdout, decision{kind: "deny", reason: lockdownReason}, nil)
+	}
+	if o.unattended {
+		// Nobody can answer it: Claude Code denies it by itself (a `claude -p` with no prompt host).
+		s.trace(base, agent, o, "permission", event, "unattended: started by another Claude Code session, not held")
+		return 0
 	}
 	var echo json.RawMessage
 	if echoesInput[ev.ToolName] {

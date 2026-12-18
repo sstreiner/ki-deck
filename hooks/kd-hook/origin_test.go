@@ -106,6 +106,40 @@ func TestUnknownParentStillReportsIt(t *testing.T) {
 	}
 }
 
+// Seen 2026-12-18: an eval script that Claude Code's VS Code panel ran started `claude -p` runs,
+// which inherit the panel's CLAUDE_CODE_ENTRYPOINT and looked like VS Code chats.
+func TestClaudeStartedByClaudeIsUnattended(t *testing.T) {
+	panel := "/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-darwin-arm64/resources/native-binary/claude"
+	procs := table{
+		82995: {ppid: 82989, exe: "claude"},
+		82989: {ppid: 82987, exe: "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python"},
+		82987: {ppid: 49408, exe: "/bin/zsh"},
+		49408: {ppid: 69669, exe: panel},
+		69669: {ppid: 54160, exe: "Code Helper (Plugin)"},
+		54160: {ppid: 1, exe: "Electron"},
+	}
+	vscode := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
+	if o := resolveAgentOrigin("darwin", agentClaude, env(vscode), 82995, procs); !o.unattended || o.surface != "ide" {
+		t.Errorf("eval run: %+v", o)
+	}
+	if o := resolveAgentOrigin("darwin", agentClaude, env(vscode), 49408, procs); o.unattended {
+		t.Errorf("the panel itself: %+v", o)
+	}
+	// Claude Code's own marker, also where the process list cannot be read.
+	child := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode", "CLAUDE_CODE_CHILD_SESSION": "1"}
+	if o := resolveAgentOrigin("windows", agentClaude, env(child), 4242, table{}); !o.unattended {
+		t.Errorf("child marker: %+v", o)
+	}
+	// `claude` in a terminal, VS Code's included: a shell above it, never Claude Code.
+	terminal := table{700: {ppid: 600, tty: "ttys004", exe: "/Users/me/.local/bin/claude"}, 600: {ppid: 500, tty: "ttys004", exe: "-zsh"}, 500: {ppid: 1, exe: "Code Helper"}}
+	if o := resolveAgentOrigin("darwin", agentClaude, env(nil), 700, terminal); o.unattended {
+		t.Errorf("terminal: %+v", o)
+	}
+	if o := resolveAgentOrigin("windows", agentClaude, env(nil), 900, table{900: {ppid: 800, exe: `C:\Users\me\.local\bin\claude.exe`}, 800: {ppid: 1, exe: "pwsh.exe"}}); o.unattended {
+		t.Errorf("windows terminal: %+v", o)
+	}
+}
+
 func TestHeaders(t *testing.T) {
 	o := origin{surface: "cli", harness: 42, tty: "ttys002", bundle: "com.googlecode.iterm2", ancestors: []int{42, 41}, project: "/Users/me/shop"}
 	h := o.headers(env(map[string]string{"TERM_PROGRAM": "iTerm.app", "TERM_SESSION_ID": "w0t0p0:ABC", "TMUX_PANE": "%3"}))
