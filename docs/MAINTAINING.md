@@ -29,7 +29,7 @@ Written 2026-12-10 against plugin 0.14.0 and companion 0.9.0; it replaces `BREAK
 | Go | toolchain go1.27.5 (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`), `golang.org/x/sys` v0.51.0 | build machine | `go version -m ~/.ki-deck/bin/kd-hook` |
 | Node | 24 for the plugin (Stream Deck's), 26.14 on the build Mac, CI 24 | | `node --version`; `ls ~/Library/Application\ Support/com.elgato.StreamDeck/NodeJS/` |
 | NSIS | makensis 3.13 | build machine | `makensis -VERSION` |
-| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.16.0; a colleague's Windows 11 with 1.151.0 and 0.15.1 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
+| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.16.1; a colleague's Windows 11 with 1.151.0 and 0.15.1 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
 | Claude Code | CLI 2.1.350 (live tests of 0.16.0 on 2.1.349), VS Code extension 2.1.348, Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
 | GitHub CLI (Copilot's quota) | gh 2.106.1 | macOS | `gh --version` |
 
@@ -488,7 +488,9 @@ The companion has its own version (`extension/package.json` and `VERSION` in `ex
 
 Newest first. One entry per update: what was installed, what broke or changed, what ki-deck changed, what was not checked.
 
-### 2026-12-18: a No in the VS Code panel stayed on the deck (fix after 0.16.0)
+### 2026-12-18: plugin 0.16.1 beta: a No in the VS Code panel stayed on the deck
+
+**Released** as a GitHub pre-release (0.14.0 stays "Latest"), the evening before the colleague's Windows test of 0.16.0, so that test runs on it.
 
 **Found** on the maintainer's Mac (Claude Code in VS Code, the 0.16.0 code): a `git add` prompt answered No with a click in the panel stayed on the deck as "Needs you? Allow shell: git add …" for over ten minutes, first in the queue, so Allow and Deny aimed at it while newer prompts waited behind it. kd-hook's trace: the call's PreToolUse at 12:09:51, no PostToolUse or PostToolUseFailure, kd-hook `permission` still running (the panel does not end the hook after a No either), and Claude's next call (a Write) at 12:10:31; no Stop, since the turn went on. The terminal ends the hook on a No, so it never showed there.
 
