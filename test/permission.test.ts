@@ -113,6 +113,56 @@ describe("Claude Code's own prompt from its VS Code panel", () => {
     expect(ledger().filter((e) => e.session === "p-3" && e.event === "Decision").map((e) => e.by)).toEqual(["in-app", "in-app"]);
   });
 
+  // 2026-12-18: a No in the VS Code panel left a `git add` prompt on the deck while Claude went on.
+  it("leaves the deck when it was answered No in VS Code and Claude moves on to the next call", async () => {
+    const refused = bash("p-10", "git add skills test");
+    await pretool(refused);
+    const first = permission(refused);
+    await waitingFor("p-10");
+    // No PostToolUse follows a No, and the panel does not end the hook: the next call is the sign.
+    const write = { session_id: "p-10", cwd: "/Users/me/shop", tool_name: "Write", tool_input: { file_path: "/Users/me/shop/x.txt", content: "x" } };
+    await pretool(write);
+    expect((await first).stdout).toBe("");
+    expect(bridge.approvals.forSession("p-10")).toEqual([]);
+    expect(bridge.registry.get("p-10")?.pending.map((t) => t.name)).toEqual(["Write"]);
+
+    // The same command again, as Claude may retry it: the earlier prompt is done, the new one waits.
+    const again = bash("p-10", "git add skills");
+    await pretool(again);
+    const second = permission(again);
+    await waitingFor("p-10");
+    await pretool(again);
+    expect((await second).stdout).toBe("");
+    const third = permission(again);
+    const approval = await waitingFor("p-10");
+    expect(bridge.approvals.forSession("p-10")).toHaveLength(1);
+    bridge.decide(approval.id, "allow", { by: "device-0" });
+    expect(verdict(await third).decision.behavior).toBe("allow");
+  });
+
+  it("stays while a subagent of the session works, or reads run beside it", async () => {
+    const call = bash("p-11");
+    await pretool(call);
+    const answer = permission(call);
+    await waitingFor("p-11");
+    await pretool({ ...bash("p-11", "make test"), agent_id: "agent-1" }); // a subagent's own call
+    expect(bridge.approvals.forSession("p-11")).toHaveLength(1);
+    bridge.decide(bridge.approvals.forSession("p-11")[0]!.id, "allow", { by: "device-0" });
+    expect(verdict(await answer).decision.behavior).toBe("allow");
+
+    // Claude Code runs reads side by side: a held one stays while its siblings start and end.
+    const read = { session_id: "p-11", cwd: "/Users/me/shop", tool_name: "WebFetch", tool_input: { url: "https://example.com" } };
+    const sibling = { session_id: "p-11", cwd: "/Users/me/shop", tool_name: "Grep", tool_input: { pattern: "todo" } };
+    await pretool(read);
+    const fetching = permission(read);
+    await waitingFor("p-11");
+    await pretool(sibling);
+    await observe({ hook_event_name: "PostToolUse", ...sibling, tool_response: {} });
+    expect(bridge.approvals.forSession("p-11").map((a) => a.toolName)).toEqual(["WebFetch"]);
+    bridge.decide(bridge.approvals.forSession("p-11")[0]!.id, "allow", { by: "device-0" });
+    expect(verdict(await fetching).decision.behavior).toBe("allow");
+  });
+
   it("is not asked again for a call the deck handed to it", async () => {
     await bridge.setGate("shell", true);
     const call = bash("p-4");

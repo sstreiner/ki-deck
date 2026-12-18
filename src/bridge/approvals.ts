@@ -30,6 +30,8 @@ export interface Approval {
   source?: "companion" | "permission" | "deck";
   /** The call it is about (sessions.ts toolKey), for a prompt answered in its app meanwhile. */
   toolKey?: string;
+  /** Claude Code's subagent or teammate that asks (its `agent_id`); "" for the main conversation. */
+  thread?: string;
   /** The agent of the session that asks; absent: Kiro (its companion and deck sessions are Kiro's). */
   agent?: Agent;
 }

@@ -258,6 +258,7 @@ export class Gates {
         agent: s.agent,
         source: "permission",
         toolKey: toolKey(toolName, input),
+        thread: threadOf(request.event),
       },
       {
         timeoutMs: PERMISSION_WAIT_MS,
@@ -281,22 +282,36 @@ export class Gates {
 
   /**
    * Claude Code's own prompt was answered in its app: the call ran or failed (its PostToolUse or
-   * PostToolUseFailure), or the turn went on without it (Stop, a new prompt, the session's end).
-   * Its request leaves the deck.
+   * PostToolUseFailure), the turn went on without it (Stop, a new prompt, the session's end), or
+   * Claude moved on to another call. Its request leaves the deck.
+   *
+   * The last: a No in the VS Code panel leaves no trace in the hooks (no PostToolUse, and the panel
+   * does not end the hook; seen 2026-12-18, a `git add` prompt stayed on the deck for minutes while
+   * Claude went on). But Claude Code runs shell, file and plan tools one at a time, so another
+   * call in the same conversation (the same subagent, `agent_id`) means this prompt was answered.
+   * Not for other tools (reads, web, MCP), which Claude Code may run side by side.
    */
   answeredInApp(sessionId: string, event: string, hookEvent: HookEvent): void {
     const waiting = this.deps.approvals.forSession(sessionId).filter((a) => a.source === "permission");
     if (waiting.length === 0) return;
-    let answered: Approval[];
+    const key = toolKey(typeof hookEvent.tool_name === "string" ? hookEvent.tool_name : "", hookEvent.tool_input);
+    const thread = threadOf(hookEvent);
+    const runsAlone = (a: Approval) => (a.category === "shell" || a.category === "write" || a.category === "plan") && (a.thread ?? "") === thread;
+    let ran: Approval[] = []; // the call ran: the registry took its PostToolUse already
+    let dropped: Approval[] = []; // answered No: it never runs, so its pending entry goes too
     if (event === "PostToolUse" || event === "PostToolUseFailure") {
-      const key = toolKey(typeof hookEvent.tool_name === "string" ? hookEvent.tool_name : "", hookEvent.tool_input);
-      answered = waiting.filter((a) => a.toolKey === key);
+      // Only its own: another call's end with no PreToolUse since is a call that ran alongside.
+      ran = waiting.filter((a) => a.toolKey === key);
+    } else if (event === "PreToolUse") {
+      // The held call's own PreToolUse came before its prompt; a new one, even the same command again, is the next call.
+      dropped = waiting.filter(runsAlone);
     } else if (event === "Stop" || event === "UserPromptSubmit" || event === "SessionEnd") {
-      answered = waiting;
+      ran = waiting; // the turn's end clears every pending call
     } else {
       return;
     }
-    for (const a of answered) this.deps.approvals.settle(a.id, { kind: "ask", reason: `Answered in ${appName(a.agent)}.`, by: "in-app" });
+    for (const a of dropped) if (a.toolKey) this.deps.registry.toolDropped(sessionId, a.toolKey);
+    for (const a of [...ran, ...dropped]) this.deps.approvals.settle(a.id, { kind: "ask", reason: `Answered in ${appName(a.agent)}.`, by: "in-app" });
   }
 
   /** The session left the deck (its process ended, it ended, it idled out): its own prompts go with it. */
@@ -343,6 +358,11 @@ export class Gates {
     this.deps.log.info(`gates: ${[...next].join(", ") || "none"}`);
     this.deps.changed();
   }
+}
+
+/** Which conversation in a Claude Code session a hook fired in: a subagent's `agent_id`, "" for the main one. */
+function threadOf(event: HookEvent): string {
+  return typeof event.agent_id === "string" ? event.agent_id.slice(0, 120) : "";
 }
 
 /** kd-hook prints a 200 body to stdout, so this hands the decision to Kiro's own prompt. */

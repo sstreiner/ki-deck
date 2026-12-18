@@ -54,6 +54,8 @@ export interface HookMeta extends Origin {
 export interface HookEvent {
   hook_event_name?: unknown;
   session_id?: unknown;
+  /** Claude Code: the subagent or teammate a hook fired in; absent in the main conversation. */
+  agent_id?: unknown;
   cwd?: unknown;
   tool_name?: unknown;
   tool_input?: unknown;
@@ -375,6 +377,13 @@ export class SessionRegistry {
     const s = this.sessions.get(id);
     const call = s && this.findPending(s, toolName, input);
     if (call) call.handed = true;
+  }
+
+  /** A call whose prompt was answered No in the agent's app: it never runs, so no PostToolUse clears it. */
+  toolDropped(id: string, key: string): void {
+    const s = this.sessions.get(id);
+    const i = s ? s.pending.findIndex((t) => t.key === key) : -1;
+    if (s && i >= 0) s.pending.splice(i, 1);
   }
 
   /** Whether the deck already handed this call to the agent's own prompt. */
