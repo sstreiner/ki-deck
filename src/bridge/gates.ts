@@ -305,8 +305,8 @@ export class Gates {
     } else if (event === "PreToolUse") {
       // The held call's own PreToolUse came before its prompt; a new one, even the same command again, is the next call.
       dropped = waiting.filter(runsAlone);
-    } else if (event === "Stop" || event === "UserPromptSubmit" || event === "SessionEnd") {
-      ran = waiting; // the turn's end clears every pending call
+    } else if (event === "Stop" || event === "StopFailure" || event === "Interrupt" || event === "UserPromptSubmit" || event === "SessionEnd") {
+      ran = waiting; // the turn's end (also by an API error or Esc) clears every pending call
     } else {
       return;
     }

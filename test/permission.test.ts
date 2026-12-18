@@ -238,6 +238,19 @@ describe("Claude Code's own prompt from its VS Code panel", () => {
     expect(bridge.approvals.forSession("p-8")).toEqual([]);
   });
 
+  it("leaves the deck, and the session stops working, when Esc or an API error ends the turn", async () => {
+    for (const end of ["Interrupt", "StopFailure"]) {
+      const call = bash("p-12");
+      await pretool(call);
+      const answer = permission(call);
+      await waitingFor("p-12");
+      await observe({ hook_event_name: end, session_id: "p-12" });
+      expect((await answer).stdout, end).toBe("");
+      expect(bridge.approvals.forSession("p-12"), end).toEqual([]);
+      expect(bridge.registry.get("p-12"), end).toMatchObject({ state: "done", pending: [] });
+    }
+  });
+
   it("stays when a gate is turned off, and lockdown denies it", async () => {
     await bridge.setGate("shell", true);
     await bridge.setGate("shell", false);

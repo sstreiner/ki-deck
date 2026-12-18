@@ -29,7 +29,7 @@ Written 2026-12-10 against plugin 0.14.0 and companion 0.9.0; it replaces `BREAK
 | Go | toolchain go1.27.5 (`go.mod`: `go 1.26.0`, `toolchain go1.27.5`), `golang.org/x/sys` v0.51.0 | build machine | `go version -m ~/.ki-deck/bin/kd-hook` |
 | Node | 24 for the plugin (Stream Deck's), 26.14 on the build Mac, CI 24 | | `node --version`; `ls ~/Library/Application\ Support/com.elgato.StreamDeck/NodeJS/` |
 | NSIS | makensis 3.13 | build machine | `makensis -VERSION` |
-| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.16.1; a colleague's Windows 11 with 1.151.0 and 0.15.1 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
+| VS Code | 1.150.0 with `copilot-chat` 0.78.0 (bundled), plugin 0.16.2; a colleague's Windows 11 with 1.151.0 and 0.15.1 | macOS | `/Applications/Visual Studio Code.app/Contents/Resources/app/product.json` |
 | Claude Code | CLI 2.1.350 (live tests of 0.16.0 on 2.1.349), VS Code extension 2.1.348, Kiro extension 2.1.346 | macOS | `claude --version`; `~/.vscode/extensions/anthropic.claude-code-*`, `~/.kiro/extensions/anthropic.claude-code-*` |
 | GitHub CLI (Copilot's quota) | gh 2.106.1 | macOS | `gh --version` |
 
@@ -488,9 +488,19 @@ The companion has its own version (`extension/package.json` and `VERSION` in `ex
 
 Newest first. One entry per update: what was installed, what broke or changed, what ki-deck changed, what was not checked.
 
-### 2026-12-18: plugin 0.16.1 beta: a No in the VS Code panel stayed on the deck
+### 2026-12-18: plugin 0.16.2 beta: turns that Esc or an API error ends; 0.16.1 hid every Claude Code session
 
-**Released** as a GitHub pre-release (0.14.0 stays "Latest"), the evening before the colleague's Windows test of 0.16.0, so that test runs on it.
+**Released** as a GitHub pre-release (0.14.0 stays "Latest"), right after 0.16.1, whose release notes now say not to use it.
+
+**Found:** 0.16.1 told a nested `claude -p` run by `CLAUDE_CODE_CHILD_SESSION`, which Claude Code also sets for every hook command (its env-vars reference), kd-hook included: every Claude Code session counted as unattended, none reached the deck and no prompt was held (gates and lockdown still worked). Found by reading Claude Code's reference while looking for more such cases, before anyone installed it; the tests had given kd-hook no Claude Code hook variables. Also from that reading: a turn that an API error or Esc ends sends `StopFailure` or `Interrupt` instead of `Stop` (Interrupt from Claude Code 2.1.335), and ki-deck's hook file had neither, so a held prompt and "Working" stayed until the next prompt.
+
+**Changed:** nested runs are told only by a `claude` process above the harness; the tests give kd-hook `CLAUDECODE` and `CLAUDE_CODE_CHILD_SESSION` as Claude Code does. The hook file gains `StopFailure` and `Interrupt` (kd-hook `observe`), which end the turn as Stop does and take held prompts off the deck; Claude Code 2.1.350's `claude plugin validate` accepts the file. Not yet live: either event, and a nested run on 0.16.2.
+
+**Still open, for after the colleague's test:** `claude -p` runs that no Claude Code started (a script in Terminal, cron or launchd, a git hook, Kiro's agent) are still shown and their prompts held (deciding it needs a way to tell print mode from the hook, to be tried live); with a gate on, every gated call of an unattended run waits up to 590 s on the deck (an immediate "ask" would deny it in a `-p` run at once); a prompt answered on the phone (Remote Control) leaves the deck only at Claude's next call, as a No in the panel.
+
+### 2026-12-18: plugin 0.16.1 beta (do not use): a No in the VS Code panel stayed on the deck
+
+**Released** as a GitHub pre-release the evening before the colleague's Windows test of 0.16.0; its notes now say not to use it (see 0.16.2 above).
 
 **Found** on the maintainer's Mac (Claude Code in VS Code, the 0.16.0 code): a `git add` prompt answered No with a click in the panel stayed on the deck as "Needs you? Allow shell: git add …" for over ten minutes, first in the queue, so Allow and Deny aimed at it while newer prompts waited behind it. kd-hook's trace: the call's PreToolUse at 12:09:51, no PostToolUse or PostToolUseFailure, kd-hook `permission` still running (the panel does not end the hook after a No either), and Claude's next call (a Write) at 12:10:31; no Stop, since the turn went on. The terminal ends the hook on a No, so it never showed there.
 

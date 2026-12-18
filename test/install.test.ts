@@ -560,7 +560,7 @@ describe.skipIf(process.platform === "win32")("Claude Code and Copilot hooks", (
     // It stays as long as the prompt may stay open in VS Code: 8 hours, not the gate's 600 s.
     expect(hooks.PermissionRequest).toEqual([{ matcher: "*", hooks: [{ type: "command", command: kdHook, args: ["permission", "--agent", "claude"], timeout: 28_800 }] }]);
     expect(hooks.Stop).toEqual([{ hooks: [{ type: "command", command: kdHook, args: ["observe", "--agent", "claude"], timeout: 5 }] }]);
-    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd", "PreCompact", "PostCompact"]);
+    expect(Object.keys(hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "Interrupt", "SessionEnd", "PreCompact", "PostCompact"]);
     expect(modeOf(join(dir, "hooks", "hooks.json"))).toBe(0o644);
     expect(f.output()).toContain("in an open one, run /reload-plugins");
   });

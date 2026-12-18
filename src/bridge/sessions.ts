@@ -269,6 +269,9 @@ export class SessionRegistry {
         break;
       }
       case "Stop":
+      // Claude Code ends a turn without Stop when an API error ends it (StopFailure) or Esc does (Interrupt).
+      case "StopFailure":
+      case "Interrupt":
         s.state = "done";
         s.doneAt = now;
         s.lastTurnMs = s.turnStartedAt !== undefined ? now - s.turnStartedAt : undefined;

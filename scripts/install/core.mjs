@@ -91,6 +91,10 @@ export function claudeHooks(kdHook) {
       PostToolUse: observe(true),
       PostToolUseFailure: observe(true),
       Stop: observe(false),
+      // A turn that an API error or Esc ends sends one of these instead of Stop (Interrupt from
+      // Claude Code 2.1.335); without them a held prompt and "Working" stayed until the next prompt.
+      StopFailure: observe(false),
+      Interrupt: observe(false),
       SessionEnd: observe(false),
       PreCompact: observe(false),
       PostCompact: observe(false),
